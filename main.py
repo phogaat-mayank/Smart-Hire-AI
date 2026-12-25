@@ -862,11 +862,6 @@ def forgot_password():
             return render_template("forgot_password.html", email=email)
 
         user = User.query.filter(func.lower(User.email) == email).first()
-        if is_production:
-            # Never expose password reset tokens or account existence in production HTTP responses
-            flash("Password reset is not available online. Please contact the administrator.", "info")
-            return render_template("forgot_password.html", email=email, reset_url=None)
-
         if user:
             token = generate_reset_token(user.email)
             reset_url = url_for("reset_password", token=token)

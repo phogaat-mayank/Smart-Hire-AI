@@ -129,7 +129,7 @@ python -m unittest test_auth_and_ownership.py -v
    - `SECRET_KEY` (required in production)
    - `PYTHON_VERSION` = `3.11.0`
 
-*(Note: Password reset links are disabled from being displayed in production HTTP responses so reset tokens can never be exposed publicly.)*
+*(Note: For real-world public production use, integrate an email provider like Resend before sharing publicly so password reset links are sent privately instead of displayed on screen.)*
 
 ---
 
