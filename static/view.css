@@ -1,208 +1,111 @@
-body {
-
-    background: linear-gradient(135deg, #0f172a, #1e293b);
-
-    font-family: Arial, Helvetica, sans-serif;
-
-    min-height: 100vh;
-
-    padding: 40px;
-
-}
-
-/* Main Card */
+/* Candidate View page glass refinements
+   Neutral glass uses #404E3B / #7B9669 / #6C8480 / #BAC8B1 / #E6E6E6;
+   Matched/Missing vibrant green & red preserved! */
 
 .detail-card {
-
-    background: white;
-
-    border-radius: 20px;
-
-    padding: 40px;
-
-    box-shadow: 0 20px 60px rgba(0, 0, 0, .3);
-
-    animation: fadeUp .8s ease;
-
+    padding: 36px;
 }
-
-/* Heading */
-
-h2 {
-
-    font-weight: bold;
-
-    color: #0d6efd;
-
-}
-
-/* Labels */
-
-strong {
-
-    color: #555;
-
-}
-
-/* Information Box */
 
 .info-box {
-
-    background: #f8f9fa;
-
+    background: rgba(244, 245, 243, 0.65);
     padding: 15px;
-
-    border-radius: 12px;
-
-    border-left: 5px solid #0d6efd;
-
-    transition: .3s;
-
+    border-radius: 14px;
+    border: 1px solid rgba(64, 78, 59, 0.16);
+    border-left: 4px solid #6C8480;
+    color: #2C3629;
+    transition: transform .25s ease, border-color .25s ease, background .25s ease;
 }
 
 .info-box:hover {
-
-    transform: translateX(8px);
-
-    background: #eef5ff;
-
+    transform: translateX(4px);
+    background: rgba(186, 200, 177, 0.35);
+    border-color: rgba(123, 150, 105, 0.5);
 }
-
-/* Recommendation */
-
-.recommend {
-
-    padding: 15px;
-
-    background: #d1fae5;
-
-    border-left: 5px solid green;
-
-    border-radius: 10px;
-
-    font-size: 18px;
-
-    font-weight: bold;
-
-}
-
-/* Summary */
-
-.summary {
-
-    background: #f8f9fa;
-
-    padding: 20px;
-
-    border-radius: 12px;
-
-    line-height: 1.8;
-
-}
-
-/* Progress */
 
 .progress {
-
-    height: 30px;
-
-    border-radius: 30px;
-
-    overflow: hidden;
-
+    height: 16px;
 }
 
-.progress-bar {
-
-    font-weight: bold;
-
-    font-size: 15px;
-
-    animation: grow 2s;
-
+/* Structured AI Summary Grid (Palette Glass) */
+.summary-grid {
+    border-color: rgba(64, 78, 59, 0.16) !important;
+    background: rgba(244, 245, 243, 0.6);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
 }
 
-/* Button */
-
-.btn {
-
-    padding: 12px 30px;
-
-    border-radius: 30px;
-
-    font-size: 18px;
-
-    transition: .3s;
-
+.summary-row {
+    border-bottom: 1px solid rgba(64, 78, 59, 0.12);
 }
 
-.btn:hover {
-
-    transform: scale(1.08);
-
+.summary-row:last-child {
+    border-bottom: none;
 }
 
-/* Animation */
+.summary-label {
+    min-width: 170px;
+    padding: 13px 16px;
+    background: rgba(186, 200, 177, 0.42);
+    color: #404E3B;
+    font-size: 0.9rem;
+    border-right: 1px solid rgba(64, 78, 59, 0.12);
+}
 
-@keyframes fadeUp {
+.summary-value {
+    flex: 1;
+    padding: 13px 16px;
+    color: #2C3629;
+    font-size: 0.95rem;
+    line-height: 1.6;
+}
 
-    from {
+/* Matched & Missing Skills keep vibrant green/red semantic accents */
+.skills-box-matched {
+    background: rgba(240, 253, 244, 0.78);
+    border-left: 4px solid #16a34a;
+}
 
-        opacity: 0;
+.skills-box-missing {
+    background: rgba(254, 242, 242, 0.78);
+    border-left: 4px solid #dc2626;
+}
 
-        transform: translateY(40px);
+.skill-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 13px;
+    border-radius: 999px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-transform: capitalize;
+    backdrop-filter: blur(8px);
+}
 
+.skill-pill-matched {
+    background: #dcfce7;
+    color: #166534;
+    border: 1px solid #86efac;
+}
+
+.skill-pill-missing {
+    background: #fee2e2;
+    color: #991b1b;
+    border: 1px solid #fca5a5;
+}
+
+@media (max-width: 767.98px) {
+    .detail-card {
+        padding: 22px;
     }
 
-    to {
-
-        opacity: 1;
-
-        transform: translateY(0);
-
+    .summary-label {
+        min-width: 100%;
+        border-right: none;
+        border-bottom: 1px solid rgba(64, 78, 59, 0.12);
+        padding: 9px 14px;
     }
 
-}
-
-@keyframes grow {
-
-    from {
-
-        width: 0;
-
+    .summary-value {
+        padding: 10px 14px;
     }
-
-}
-
-.logo {
-    width: 70px;
-    height: 70px;
-    object-fit: contain;
-}
-
-.question-card {
-    margin: 20px 0;
-    padding: 20px;
-    border-radius: 12px;
-    box-shadow: 0 4px 10px rgba(0, 0, 0, .1);
-    transition: .3s;
-}
-
-.question-card:hover {
-    transform: translateY(-4px);
-}
-
-.question-card.matched {
-    border-left: 8px solid #28a745;
-    background: #f3fff5;
-}
-
-.question-card.partial {
-    border-left: 8px solid #ffc107;
-    background: #fffdf0;
-}
-
-.question-card.missing {
-    border-left: 8px solid #dc3545;
-    background: #fff5f5;
 }

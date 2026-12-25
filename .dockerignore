@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.venv
+.vscode
+__pycache__
+*.pyc
+instance
+results.db
+models
+tmp
+*.docx
+build_quantum_practical.py
+test_*.py
+CLEANUP_REPORT.md
+migrations_proposed.sql

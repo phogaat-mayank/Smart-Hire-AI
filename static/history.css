@@ -1,140 +1,17 @@
-/* Background */
-
-body {
-    background: linear-gradient(135deg, #0f172a, #1e293b);
-    font-family: 'Poppins', sans-serif;
-    min-height: 100vh;
-}
-
-/* Heading */
-
-h2 {
-    color: white;
-    font-weight: bold;
-}
-
-/* Cards */
-
-.card {
-
-    border: none;
-
-    border-radius: 20px;
-
-    transition: 0.4s;
-
-    animation: fadeInUp .8s ease;
-
-}
+/* History & Interview History page refinements (base palette lives in style.css) */
 
 .card:hover {
-
-    transform: translateY(-10px);
-
-    box-shadow: 0 15px 40px rgba(0, 0, 0, .4);
-
+    transform: translateY(-4px);
 }
 
-/* Table */
-
-.table {
-
-    border-radius: 15px;
-
-    overflow: hidden;
-
-    animation: fadeIn 1s;
-
+.input-group .form-control {
+    border-radius: 0 999px 999px 0 !important;
 }
 
-.table thead {
-
-    background: #0d6efd;
-
-    color: white;
-
+.input-group .input-group-text {
+    border-radius: 999px 0 0 999px !important;
 }
 
-.table tbody tr {
-
-    transition: .3s;
-
-}
-
-.table tbody tr:hover {
-
-    background: #dbeafe;
-
-    transform: scale(1.01);
-
-}
-
-/* Buttons */
-
-.btn {
-
-    border-radius: 30px;
-
-    transition: .3s;
-
-}
-
-.btn:hover {
-
-    transform: scale(1.08);
-
-}
-
-/* Search */
-
-input {
-
-    border-radius: 30px !important;
-
-    padding: 12px;
-
-}
-
-/* Animation */
-
-@keyframes fadeIn {
-
-    from {
-
-        opacity: 0;
-
-    }
-
-    to {
-
-        opacity: 1;
-
-    }
-
-}
-
-@keyframes fadeInUp {
-
-    from {
-
-        opacity: 0;
-
-        transform: translateY(40px);
-
-    }
-
-    to {
-
-        opacity: 1;
-
-        transform: translateY(0);
-
-    }
-
-}
-
-.logo {
-    width: 70px;
-    height: 70px;
-    object-fit: contain;
+.history-group-card:hover {
+    border-color: rgba(123, 150, 105, 0.55) !important;
 }

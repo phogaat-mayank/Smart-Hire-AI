@@ -1,7 +1,11 @@
 import json
+import os
 import unittest
 from datetime import datetime
 from werkzeug.security import generate_password_hash
+
+# Force isolated in-memory database BEFORE importing main so real data is never wiped
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 
 # Import app, db, models, and reset helpers from main
 from main import app, db, User, ResumeResult, JobDescription, InterviewSession, generate_reset_token, verify_reset_token
@@ -12,11 +16,13 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
         # Configure app for testing
         app.config["TESTING"] = True
         app.config["WTF_CSRF_ENABLED"] = False
-        app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
         self.app = app
         self.client = app.test_client()
 
         with app.app_context():
+            assert str(db.engine.url) == "sqlite:///:memory:", (
+                f"Refusing to run destructive tests against non-memory DB: {db.engine.url}"
+            )
             db.create_all()
 
             # Create User 1: Alice
@@ -141,7 +147,7 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
         }, follow_redirects=True)
 
     def logout(self):
-        return self.client.get("/logout", follow_redirects=True)
+        return self.client.post("/logout", follow_redirects=True)
 
     # -------------------------------------------------------------
     # 1. AUTHENTICATION PROTECTION (Unauthenticated Access)
@@ -273,14 +279,18 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
         self.logout()
 
     def test_delete_candidate_isolation(self):
-        """Users cannot delete other users' or unowned resumes."""
+        """Users cannot delete other users' or unowned resumes, and GET is disallowed."""
         self.login("bob@company.com", "securepass456")
+        # GET requests must be rejected (405 Method Not Allowed)
+        self.assertEqual(self.client.get(f"/delete/{self.bob_resume_id}").status_code, 405)
+        self.assertEqual(self.client.get("/logout").status_code, 405)
+
         # Bob tries to delete Alice's resume -> 404
-        resp = self.client.get(f"/delete/{self.alice_resume_id}")
+        resp = self.client.post(f"/delete/{self.alice_resume_id}")
         self.assertEqual(resp.status_code, 404)
 
         # Bob tries to delete Legacy unowned resume -> 404
-        resp = self.client.get(f"/delete/{self.legacy_resume_id}")
+        resp = self.client.post(f"/delete/{self.legacy_resume_id}")
         self.assertEqual(resp.status_code, 404)
 
         # Verify Alice's resume still exists in database
@@ -289,7 +299,7 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
             self.assertIsNotNone(cand)
 
         # Bob deletes his own resume -> 302 / success
-        resp = self.client.get(f"/delete/{self.bob_resume_id}", follow_redirects=True)
+        resp = self.client.post(f"/delete/{self.bob_resume_id}", follow_redirects=True)
         self.assertEqual(resp.status_code, 200)
         with self.app.app_context():
             cand = db.session.get(ResumeResult, self.bob_resume_id)
@@ -422,6 +432,18 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
         self.logout()
         fail_resp = self.login("alice@company.com", "password123")
         self.assertIn(b"Invalid email or password", fail_resp.data)
+
+    def test_skill_word_boundaries(self):
+        """Ensure extract_jd_skills matches whole skills without false substring hits."""
+        from main import extract_jd_skills
+        self.assertNotIn("c", extract_jd_skills("Experience with cloud security and scikit-learn"))
+        self.assertNotIn("java", extract_jd_skills("Senior JavaScript and React engineer"))
+        self.assertNotIn("git", extract_jd_skills("Experience publishing packages on GitHub and digital media"))
+        self.assertNotIn("aws", extract_jd_skills("Knowledge of corporate laws"))
+        self.assertEqual(
+            sorted(extract_jd_skills("Strong C, C++, Java, Node.js, Scikit-learn, Git, and AWS experience.")),
+            ["aws", "c", "c++", "git", "java", "node.js", "scikit-learn"],
+        )
 
 
 if __name__ == "__main__":

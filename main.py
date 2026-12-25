@@ -1,7 +1,7 @@
+import hashlib
 import json
 import os
 import re
-import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from io import BytesIO
@@ -19,6 +19,7 @@ from flask import (
     send_from_directory,
     url_for,
 )
+from flask_wtf.csrf import CSRFError, CSRFProtect
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from flask_login import (
     LoginManager,
@@ -30,26 +31,20 @@ from flask_login import (
 )
 from flask_sqlalchemy import SQLAlchemy
 from google import genai
-import PyPDF2
+import numpy as np
+from pypdf import PdfReader
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
-from sentence_transformers import SentenceTransformer
-import torch
-from sqlalchemy import func, inspect, text
-from sqlalchemy.orm import defer
-import hashlib
+from sqlalchemy import Index, event, func, inspect, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import defer, joinedload
 from werkzeug.security import check_password_hash, generate_password_hash
-import numpy as np
 
-
-try:
-    torch.set_num_threads(2)
-except Exception:
-    pass
 
 try:
     import psycopg2.extensions
@@ -62,7 +57,22 @@ except Exception:
 
 app = Flask(__name__)
 load_dotenv()
-app.config["SECRET_KEY"] = os.getenv("SECRET_KEY") or "smart-hire-ai-secure-secret-key-2026"
+
+is_production = bool(os.getenv("RENDER") or os.getenv("SPACE_ID") or os.getenv("FLASK_ENV") == "production")
+secret_key = os.getenv("SECRET_KEY")
+if is_production and not secret_key:
+    raise RuntimeError("SECRET_KEY environment variable must be set in production.")
+if not secret_key:
+    print("WARNING: SECRET_KEY is not set in .env; using a local development fallback key.")
+    secret_key = "smart-hire-ai-local-dev-only-key"
+
+app.config["SECRET_KEY"] = secret_key
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB upload cap for 512 MB hosting safety
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = is_production
+
+csrf = CSRFProtect(app)
 
 gemini_key = os.getenv("GEMINI_API_KEY")
 client = None
@@ -72,17 +82,10 @@ if gemini_key:
     except Exception as e:
         print("Gemini client initialization warning:", e)
 
-# Load BERT Model & Dynamic INT8 Quantization for ultra-fast CPU inference
-print("Loading BERT model...")
-model = SentenceTransformer('all-MiniLM-L6-v2')
-try:
-    model._first_module().auto_model = torch.quantization.quantize_dynamic(
-        model._first_module().auto_model, {torch.nn.Linear}, dtype=torch.qint8
-    )
-    print("BERT INT8 dynamic quantization enabled (10x faster)!")
-except Exception as e:
-    print("Standard BERT model active:", e)
-print("BERT model loaded successfully!")
+EMBEDDING_MODEL = os.getenv("GEMINI_EMBEDDING_MODEL", "gemini-embedding-001")
+EMBEDDING_BATCH_SIZE = 50
+EMBEDDING_DIMENSIONS = 768
+print(f"Semantic matching configured: Gemini ({EMBEDDING_MODEL}) with TF-IDF fallback")
 
 # Database Config (Dynamic: PostgreSQL for Cloud, SQLite for Local)
 database_url = os.getenv("DATABASE_URL", "sqlite:///results.db")
@@ -101,6 +104,16 @@ if database_url.startswith("postgresql"):
     }
 
 db = SQLAlchemy(app)
+
+
+@event.listens_for(Engine, "connect")
+def _enable_sqlite_foreign_keys(dbapi_connection, connection_record):
+    if dbapi_connection.__class__.__module__.startswith("sqlite3"):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+
 login_manager = LoginManager(app)
 login_manager.login_view = "login"
 login_manager.login_message = "Please log in to access this page."
@@ -126,6 +139,10 @@ def load_user(user_id):
 
 # Database Tables
 class ResumeResult(db.Model):
+    __table_args__ = (
+        Index("ix_resume_result_owner_created", "owner_id", "created_at"),
+    )
+
     id = db.Column(db.Integer, primary_key=True)
 
     candidate_name = db.Column(db.String(100))
@@ -140,13 +157,17 @@ class ResumeResult(db.Model):
     resume_summary = db.Column(db.Text)
     recommendation = db.Column(db.String(50))
     resume_text = db.Column(db.Text)
-    ai_interview = db.Column(db.Text)
+    ai_interview = db.Column(db.Text)  # Legacy column preserved pending manual migration review
     owner_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True, index=True)
 
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 
 class JobDescription(db.Model):
+    __table_args__ = (
+        Index("ix_job_description_owner_created", "owner_id", "created_at"),
+    )
+
     id = db.Column(db.Integer, primary_key=True)
 
     job_description = db.Column(db.Text)
@@ -156,8 +177,12 @@ class JobDescription(db.Model):
 
 
 class InterviewSession(db.Model):
+    __table_args__ = (
+        Index("ix_interview_session_owner_created", "owner_id", "created_at"),
+    )
+
     id = db.Column(db.Integer, primary_key=True)
-    candidate_id = db.Column(db.Integer, db.ForeignKey("resume_result.id"), nullable=False)
+    candidate_id = db.Column(db.Integer, db.ForeignKey("resume_result.id"), nullable=False, index=True)
     questions = db.Column(db.Text, nullable=False)
     answers = db.Column(db.Text, nullable=False)
     owner_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True, index=True)
@@ -193,6 +218,20 @@ def add_cache_headers(response):
     if request.path.startswith('/static/'):
         response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
     return response
+
+
+@app.errorhandler(413)
+def request_entity_too_large(error):
+    flash("Uploaded files are too large. Maximum total upload size is 10 MB.", "danger")
+    return redirect(url_for("index"))
+
+
+@app.errorhandler(CSRFError)
+def handle_csrf_error(error):
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Security token missing or expired. Please refresh the page and try again."}), 400
+    flash("Your session form expired. Please try again.", "warning")
+    return redirect(request.referrer or url_for("login"))
 
 
 # Helper function for safe redirect URLs
@@ -235,22 +274,29 @@ skills_list = [
 ]
 
 
+def skill_in_text(skill, text_lower):
+    """Match a skill using safe boundaries so 'c' won't match 'experience' or 'c++', and 'java' won't match 'javascript'."""
+    pattern = rf"(?<![a-z0-9+#.]){re.escape(skill.lower())}(?![a-z0-9+#])"
+    return bool(re.search(pattern, text_lower))
+
+
 # Extract required skills from Job Description
 def extract_jd_skills(job_description):
     jd_text = job_description.lower()
-    jd_skills = []
-
-    for skill in skills_list:
-        if skill.lower() in jd_text:
-            jd_skills.append(skill)
-
-    return jd_skills
+    return [skill for skill in skills_list if skill_in_text(skill, jd_text)]
 
 
 # Function to Extract Text from PDF
 def extract_text_from_pdf(file):
     try:
-        reader = PyPDF2.PdfReader(file)
+        filename = (file.filename or "").lower()
+        if not filename.endswith(".pdf"):
+            return ""
+        header = file.stream.read(5)
+        file.stream.seek(0)
+        if header != b"%PDF-":
+            return ""
+        reader = PdfReader(file)
         text = ""
         for page in reader.pages[:4]:
             page_text = page.extract_text()
@@ -262,65 +308,296 @@ def extract_text_from_pdf(file):
         return ""
 
 
+def parse_resume_summary(summary_text):
+    """Parse raw or markdown-formatted AI summaries into clean structured label/value items."""
+    raw_text = (summary_text or "").strip()
+    if not raw_text:
+        return [{"label": None, "value": "Summary unavailable."}]
+
+    items = []
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+
+        # Remove leading markdown/list bullet markers (e.g. "- ", "* ", "• ", "1. ")
+        line = re.sub(r"^(?:[-*•]+|\d+[.)])\s*", "", line).strip()
+        # Strip markdown bold/italic wrappers cleanly
+        line = re.sub(r"\*\*(.+?)\*\*", r"\1", line)
+        line = re.sub(r"__(.+?)__", r"\1", line)
+        line = line.replace("**", "").replace("__", "").strip()
+        # Remove stray leading single asterisk bullet left after stripping
+        line = re.sub(r"^\*\s+", "", line).strip()
+
+        if not line:
+            continue
+
+        # Skip generic LLM filler intro lines like "Here is a concise HR recruiter summary for ..."
+        lower = line.lower()
+        if lower.endswith(":") and (
+            lower.startswith("here is")
+            or lower.startswith("here's")
+            or "recruiter summary" in lower
+            or "candidate summary" in lower
+            or "resume summary" in lower
+        ):
+            continue
+
+        # Extract structured "Label: Value" rows (short labels only)
+        match = re.match(r"^([A-Za-z][A-Za-z0-9 /&_-]{1,28}):\s*(.+)$", line)
+        if match:
+            label = match.group(1).strip().strip("*")
+            value = match.group(2).strip()
+            items.append({"label": label, "value": value})
+        else:
+            items.append({"label": None, "value": line})
+
+    return items or [{"label": None, "value": "Summary unavailable."}]
+
+
+def parse_skills_list(skills_text):
+    """Split a comma-separated skills string into a clean list."""
+    if not skills_text:
+        return []
+    return [skill.strip() for skill in skills_text.split(",") if skill.strip()]
+
+
 def build_candidate_report(candidate):
-    """Create a downloadable PDF screening report for one candidate."""
+    """Create a clean, structured downloadable PDF screening report for one candidate."""
     buffer = BytesIO()
+    margin = 44
+    content_width = A4[0] - (2 * margin)
     document = SimpleDocTemplate(
-        buffer, pagesize=A4, rightMargin=44, leftMargin=44, topMargin=44, bottomMargin=44
+        buffer, pagesize=A4, rightMargin=margin, leftMargin=margin, topMargin=margin, bottomMargin=margin
     )
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(
-        name="ReportTitle", parent=styles["Title"], fontSize=24, leading=29,
-        textColor=colors.HexColor("#1D4ED8"), spaceAfter=8
+        name="ReportTitle", parent=styles["Title"], fontSize=22, leading=26,
+        textColor=colors.HexColor("#1D4ED8"), alignment=0, spaceAfter=2
     ))
     styles.add(ParagraphStyle(
-        name="SectionTitle", parent=styles["Heading2"], fontSize=14, leading=18,
+        name="ReportSubtitle", parent=styles["Normal"], fontSize=12, leading=16,
+        textColor=colors.HexColor("#475569"), spaceAfter=12
+    ))
+    styles.add(ParagraphStyle(
+        name="SectionTitle", parent=styles["Heading2"], fontSize=13, leading=17,
         textColor=colors.HexColor("#1E3A8A"), spaceBefore=16, spaceAfter=8
     ))
+    styles.add(ParagraphStyle(
+        name="MetaLabel", parent=styles["Normal"], fontSize=9.5, leading=13,
+        textColor=colors.HexColor("#475569"), fontName="Helvetica-Bold"
+    ))
+    styles.add(ParagraphStyle(
+        name="MetaValue", parent=styles["Normal"], fontSize=9.5, leading=13,
+        textColor=colors.HexColor("#0F172A")
+    ))
+    styles.add(ParagraphStyle(
+        name="SummaryLabel", parent=styles["Normal"], fontSize=9.5, leading=14,
+        textColor=colors.HexColor("#1E3A8A"), fontName="Helvetica-Bold"
+    ))
+    styles.add(ParagraphStyle(
+        name="SummaryValue", parent=styles["Normal"], fontSize=9.5, leading=14,
+        textColor=colors.HexColor("#1E293B")
+    ))
+
     story = [
         Paragraph("Smart-Hire AI", styles["ReportTitle"]),
-        Paragraph("Candidate Screening Report", styles["Heading2"]),
-        Spacer(1, 12),
-        Paragraph(f"<b>Candidate:</b> {escape(candidate.candidate_name)}", styles["BodyText"]),
-        Paragraph(f"<b>Resume file:</b> {escape(candidate.filename)}", styles["BodyText"]),
-        Paragraph(f"<b>Generated:</b> {candidate.created_at.strftime('%d %b %Y, %I:%M %p')}", styles["BodyText"]),
-        Spacer(1, 14),
+        Paragraph("Candidate Screening Report", styles["ReportSubtitle"]),
     ]
+
+    meta_table = Table([
+        [Paragraph("Candidate", styles["MetaLabel"]), Paragraph(escape(candidate.candidate_name or "N/A"), styles["MetaValue"])],
+        [Paragraph("Resume File", styles["MetaLabel"]), Paragraph(escape(candidate.filename or "N/A"), styles["MetaValue"])],
+        [Paragraph("Generated", styles["MetaLabel"]), Paragraph(candidate.created_at.strftime("%d %b %Y, %I:%M %p"), styles["MetaValue"])],
+    ], colWidths=[1.35 * inch, content_width - 1.35 * inch])
+    meta_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E2E8F0")),
+        ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor("#1D4ED8")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    ]))
+    story.extend([meta_table, Spacer(1, 14)])
+
+    is_selected = (candidate.recommendation or "").strip().lower() == "selected"
+    rec_bg = colors.HexColor("#DCFCE7") if is_selected else colors.HexColor("#FEE2E2")
+    rec_fg = colors.HexColor("#166534") if is_selected else colors.HexColor("#991B1B")
+
+    score_col = content_width / 3
     score_table = Table([
         ["Match Score", "ATS Score", "Recommendation"],
-        [f"{candidate.match_score:.3f}%", f"{candidate.ats_score:.3f}%", candidate.recommendation]
-    ], colWidths=[1.65 * inch, 1.65 * inch, 2.1 * inch])
+        [f"{candidate.match_score:.3f}%", f"{candidate.ats_score:.3f}%", candidate.recommendation or "N/A"]
+    ], colWidths=[score_col, score_col, score_col])
     score_table.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1D4ED8")),
         ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
         ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, 0), 10),
+        ("FONTSIZE", (0, 1), (-1, 1), 11),
+        ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
+        ("TEXTCOLOR", (0, 1), (1, 1), colors.HexColor("#0F172A")),
+        ("TEXTCOLOR", (2, 1), (2, 1), rec_fg),
+        ("BACKGROUND", (0, 1), (1, 1), colors.HexColor("#EFF6FF")),
+        ("BACKGROUND", (2, 1), (2, 1), rec_bg),
         ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-        ("GRID", (0, 0), (-1, -1), .5, colors.HexColor("#CBD5E1")),
-        ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#EFF6FF")),
-        ("TOPPADDING", (0, 0), (-1, -1), 10),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 10),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+        ("TOPPADDING", (0, 0), (-1, -1), 9),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
     ]))
-    story.extend([score_table, Paragraph("AI Resume Summary", styles["SectionTitle"])])
-    for line in (candidate.resume_summary or "Summary unavailable.").splitlines():
-        cleaned_line = line.strip().lstrip("-• ")
-        if cleaned_line:
-            story.append(Paragraph(f"- {escape(cleaned_line)}", styles["BodyText"]))
-    story.extend([
-        Paragraph("Matched Skills", styles["SectionTitle"]),
-        Paragraph(escape(candidate.matched_skills or "No matched skills found."), styles["BodyText"]),
-        Paragraph("Missing Skills", styles["SectionTitle"]),
-        Paragraph(escape(candidate.missing_skills or "No missing skills found."), styles["BodyText"]),
-    ])
+    story.append(score_table)
+
+    # Structured AI Resume Summary table
+    story.append(Paragraph("AI Resume Summary", styles["SectionTitle"]))
+    summary_items = parse_resume_summary(candidate.resume_summary)
+    labeled_items = [item for item in summary_items if item["label"]]
+    if labeled_items:
+        summary_rows = []
+        for item in summary_items:
+            if item["label"]:
+                summary_rows.append([
+                    Paragraph(escape(item["label"]), styles["SummaryLabel"]),
+                    Paragraph(escape(item["value"]), styles["SummaryValue"]),
+                ])
+            else:
+                summary_rows.append([
+                    Paragraph("Note", styles["SummaryLabel"]),
+                    Paragraph(escape(item["value"]), styles["SummaryValue"]),
+                ])
+        summary_table = Table(
+            summary_rows,
+            colWidths=[1.45 * inch, content_width - 1.45 * inch]
+        )
+        summary_style = [
+            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#E2E8F0")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+            ("TOPPADDING", (0, 0), (-1, -1), 8),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+            ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#EFF6FF")),
+        ]
+        for row_idx in range(len(summary_rows)):
+            row_bg = colors.white if row_idx % 2 == 0 else colors.HexColor("#F8FAFC")
+            summary_style.append(("BACKGROUND", (1, row_idx), (1, row_idx), row_bg))
+        summary_table.setStyle(TableStyle(summary_style))
+        story.append(summary_table)
+    else:
+        for item in summary_items:
+            story.append(Paragraph(escape(item["value"]), styles["SummaryValue"]))
+
+    # Matched & Missing Skills structured boxes
+    matched_list = parse_skills_list(candidate.matched_skills)
+    missing_list = parse_skills_list(candidate.missing_skills)
+    matched_text = ", ".join(matched_list) if matched_list else "No matched skills found."
+    missing_text = ", ".join(missing_list) if missing_list else "No missing skills found."
+
+    story.append(Paragraph("Matched Skills", styles["SectionTitle"]))
+    matched_box = Table([[Paragraph(escape(matched_text), styles["SummaryValue"])]], colWidths=[content_width])
+    matched_box.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F0FDF4")),
+        ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#86EFAC")),
+        ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor("#16A34A")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    story.append(matched_box)
+
+    story.append(Paragraph("Missing Skills", styles["SectionTitle"]))
+    missing_box = Table([[Paragraph(escape(missing_text), styles["SummaryValue"])]], colWidths=[content_width])
+    missing_box.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FEF2F2")),
+        ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#FCA5A5")),
+        ("LINEBEFORE", (0, 0), (0, -1), 3, colors.HexColor("#DC2626")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    story.append(missing_box)
+
     document.build(story)
     buffer.seek(0)
     return buffer
+
+
+def compute_similarity_scores(resume_texts, job_description):
+    """Compute resume-to-JD similarity scores (0-100) using batched Gemini embeddings with TF-IDF fallback."""
+    if not resume_texts:
+        return []
+
+    if client:
+        try:
+            all_vectors = []
+            # Single batched API call for normal uploads (resumes + JD); chunked for very large batches
+            if len(resume_texts) + 1 <= EMBEDDING_BATCH_SIZE:
+                contents = [*resume_texts, job_description]
+                response = client.models.embed_content(
+                    model=EMBEDDING_MODEL,
+                    contents=contents,
+                    config={"output_dimensionality": EMBEDDING_DIMENSIONS},
+                )
+                if response and response.embeddings and len(response.embeddings) == len(contents):
+                    all_vectors = [emb.values for emb in response.embeddings]
+                    resume_vectors = np.array(all_vectors[:-1], dtype=np.float32)
+                    jd_vector = np.array(all_vectors[-1:], dtype=np.float32)
+                else:
+                    raise ValueError("Incomplete embedding response from Gemini API.")
+            else:
+                jd_response = client.models.embed_content(
+                    model=EMBEDDING_MODEL,
+                    contents=[job_description],
+                    config={"output_dimensionality": EMBEDDING_DIMENSIONS},
+                )
+                if not (jd_response and jd_response.embeddings and len(jd_response.embeddings) == 1):
+                    raise ValueError("Incomplete JD embedding response from Gemini API.")
+                jd_vector = np.array([jd_response.embeddings[0].values], dtype=np.float32)
+
+                for start in range(0, len(resume_texts), EMBEDDING_BATCH_SIZE):
+                    batch = resume_texts[start:start + EMBEDDING_BATCH_SIZE]
+                    batch_response = client.models.embed_content(
+                        model=EMBEDDING_MODEL,
+                        contents=batch,
+                        config={"output_dimensionality": EMBEDDING_DIMENSIONS},
+                    )
+                    if not (batch_response and batch_response.embeddings and len(batch_response.embeddings) == len(batch)):
+                        raise ValueError("Incomplete batch embedding response from Gemini API.")
+                    all_vectors.extend(emb.values for emb in batch_response.embeddings)
+                resume_vectors = np.array(all_vectors, dtype=np.float32)
+
+            similarities = cosine_similarity(resume_vectors, jd_vector).flatten()
+            return [float(round(max(0.0, min(1.0, float(sim))) * 100, 3)) for sim in similarities]
+        except Exception as e:
+            print("Gemini embeddings unavailable, falling back to TF-IDF:", e)
+
+    # Lightweight local fallback if Gemini API key is missing, timed out, or rate-limited
+    try:
+        vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2), sublinear_tf=True)
+        tfidf_matrix = vectorizer.fit_transform([*resume_texts, job_description])
+        similarities = cosine_similarity(tfidf_matrix[:-1], tfidf_matrix[-1:]).flatten()
+        return [float(round(max(0.0, min(1.0, float(sim))) * 100, 3)) for sim in similarities]
+    except ValueError:
+        return [0.0 for _ in resume_texts]
 
 
 def generate_resume_summary(resume_text):
     if not client:
         return "AI summary is temporarily unavailable (Gemini API key not configured)."
 
-    prompt = f"""You are an HR Recruiter. Write a concise 4-bullet point summary of this candidate (role, experience, top skills, recommendation):
+    prompt = f"""You are an HR Recruiter. Summarize this candidate in EXACTLY 4 plain-text lines.
+Do NOT include any intro sentence, bullet symbols, or markdown asterisks (**).
+Use this exact format:
+Role: <concise role/profile>
+Experience: <1 concise sentence>
+Top Skills: <comma-separated top skills>
+Recommendation: <1 concise sentence>
+
+Resume:
 {resume_text[:1000]}"""
 
     # Ultra-fast models only (sub-1.5s execution, no slow thinking models)
@@ -329,7 +606,7 @@ def generate_resume_summary(resume_text):
             response = client.models.generate_content(
                 model=model_name,
                 contents=prompt,
-                config={"max_output_tokens": 150, "temperature": 0.2}
+                config={"max_output_tokens": 220, "temperature": 0.2}
             )
             if response and response.text:
                 return response.text.strip()
@@ -339,32 +616,10 @@ def generate_resume_summary(resume_text):
     return "AI summary is temporarily unavailable."
 
 
-def load_interview_questions():
-    with open("questions/interview_questions.txt", "r", encoding="utf-8") as file:
-        questions = [line.strip() for line in file if line.strip()]
-    return questions
-
-
 _interview_cache = {}
 
 
-def generate_interview_answers(resume_text, questions, job_description=""):
-    """Answer submitted questions with ultra-fast structured JSON output and in-memory LRU caching."""
-    if not client:
-        return [{
-            "question": question,
-            "answer": "AI answer is temporarily unavailable (Gemini API key not configured).",
-            "evidence": "Please configure GEMINI_API_KEY.",
-            "status": "missing"
-        } for question in questions]
-
-    # In-memory cache check for instant response (<20ms)
-    cache_key = hashlib.md5(
-        f"{resume_text[:300]}_{job_description[:150]}_{'|'.join(questions)}".encode()
-    ).hexdigest()
-    if cache_key in _interview_cache:
-        return _interview_cache[cache_key]
-
+def _generate_interview_answers_batch(resume_text, questions, job_description=""):
     numbered_questions = "\n".join(
         f"{number}. {question}"
         for number, question in enumerate(questions, start=1)
@@ -383,6 +638,8 @@ Recruiter Questions:
 
 Return ONLY a JSON array of objects with keys: "question", "answer", "evidence", "status" (status must be matched, partial, or missing)."""
 
+    max_tokens = min(4096, max(1024, len(questions) * 260))
+
     for model_name in ["gemini-3.5-flash-lite", "gemini-3.5-flash"]:
         try:
             response = client.models.generate_content(
@@ -390,7 +647,7 @@ Return ONLY a JSON array of objects with keys: "question", "answer", "evidence",
                 contents=prompt,
                 config={
                     "response_mime_type": "application/json",
-                    "max_output_tokens": 450,
+                    "max_output_tokens": max_tokens,
                     "temperature": 0.1
                 }
             )
@@ -407,11 +664,14 @@ Return ONLY a JSON array of objects with keys: "question", "answer", "evidence",
                     final_answers = []
                     for idx, q in enumerate(questions):
                         if idx < len(data) and isinstance(data[idx], dict):
+                            status_val = str(data[idx].get("status") or "missing").strip().lower()
+                            if status_val not in ("matched", "partial", "missing"):
+                                status_val = "missing"
                             final_answers.append({
                                 "question": data[idx].get("question") or q,
                                 "answer": data[idx].get("answer") or "Not mentioned in the resume.",
                                 "evidence": data[idx].get("evidence") or "No supporting evidence found.",
-                                "status": data[idx].get("status") or "missing"
+                                "status": status_val
                             })
                         else:
                             final_answers.append({
@@ -420,11 +680,9 @@ Return ONLY a JSON array of objects with keys: "question", "answer", "evidence",
                                 "evidence": "No supporting evidence found.",
                                 "status": "missing"
                             })
-                    if len(_interview_cache) > 200:
-                        _interview_cache.clear()
-                    _interview_cache[cache_key] = final_answers
                     return final_answers
-        except Exception:
+        except Exception as e:
+            print(f"Interview answer generation warning ({model_name}):", e)
             continue
 
     return [{
@@ -433,6 +691,38 @@ Return ONLY a JSON array of objects with keys: "question", "answer", "evidence",
         "evidence": "Please try again.",
         "status": "missing"
     } for question in questions]
+
+
+def generate_interview_answers(resume_text, questions, job_description=""):
+    """Answer submitted questions with dynamic token scaling, chunking, and in-memory caching."""
+    if not client:
+        return [{
+            "question": question,
+            "answer": "AI answer is temporarily unavailable (Gemini API key not configured).",
+            "evidence": "Please configure GEMINI_API_KEY.",
+            "status": "missing"
+        } for question in questions]
+
+    # In-memory cache check for instant response (<20ms)
+    cache_key = hashlib.md5(
+        f"{resume_text[:300]}_{job_description[:150]}_{'|'.join(questions)}".encode()
+    ).hexdigest()
+    if cache_key in _interview_cache:
+        return _interview_cache[cache_key]
+
+    # Chunk large question lists (max 8 per API call) so JSON output is never truncated
+    batch_size = 8
+    all_answers = []
+    for start in range(0, len(questions), batch_size):
+        batch = questions[start:start + batch_size]
+        all_answers.extend(_generate_interview_answers_batch(resume_text, batch, job_description))
+
+    if all_answers and not all(a["evidence"] == "Please try again." for a in all_answers):
+        if len(_interview_cache) > 200:
+            _interview_cache.clear()
+        _interview_cache[cache_key] = all_answers
+
+    return all_answers
 
 
 
@@ -531,7 +821,7 @@ def login():
     return render_template("login.html")
 
 
-@app.route("/logout", methods=["GET", "POST"])
+@app.route("/logout", methods=["POST"])
 @login_required
 def logout():
     logout_user()
@@ -552,6 +842,11 @@ def forgot_password():
             return render_template("forgot_password.html", email=email)
 
         user = User.query.filter(func.lower(User.email) == email).first()
+        if is_production:
+            # Never expose password reset tokens or account existence in production HTTP responses
+            flash("Password reset is not available online. Please contact the administrator.", "info")
+            return render_template("forgot_password.html", email=email, reset_url=None)
+
         if user:
             token = generate_reset_token(user.email)
             reset_url = url_for("reset_password", token=token)
@@ -646,14 +941,12 @@ def index():
             if not resume_texts:
                 flash("No readable text found in the uploaded resume(s). Please upload text-based PDFs.", "warning")
             else:
-                # 1. Ultra-fast batch BERT Embedding on CPU (~0.1s)
-                with torch.inference_mode():
-                    resume_embeddings = model.encode(resume_texts, batch_size=8, show_progress_bar=False)
-                    jd_embedding = model.encode(job_description, show_progress_bar=False)
-
-                # 2. Fast parallel Gemini summaries (~1.0s)
-                with ThreadPoolExecutor(max_workers=min(len(resume_texts), 4)) as executor:
-                    summaries = list(executor.map(generate_resume_summary, resume_texts))
+                # Run batched semantic similarity and Gemini summaries in parallel for minimum latency
+                with ThreadPoolExecutor(max_workers=min(len(resume_texts) + 1, 5)) as executor:
+                    scores_future = executor.submit(compute_similarity_scores, resume_texts, job_description)
+                    summary_futures = [executor.submit(generate_resume_summary, text) for text in resume_texts]
+                    similarity_scores = scores_future.result()
+                    summaries = [future.result() for future in summary_futures]
 
                 resume_objects = []
                 scores = []
@@ -662,18 +955,12 @@ def index():
                 missing_skills_list = []
 
                 # Process each resume
-                for i, resume_embedding in enumerate(resume_embeddings):
-                    similarity = cosine_similarity(
-                        [resume_embedding],
-                        [jd_embedding]
-                    )
-
-                    score = float(round(float(similarity[0][0]) * 100, 3))
+                for i, score in enumerate(similarity_scores):
                     resume_text_lower = resume_texts[i].lower()
 
                     matched_skills = [
                         skill for skill in jd_skills
-                        if skill in resume_text_lower
+                        if skill_in_text(skill, resume_text_lower)
                     ]
 
                     missing_skills = [
@@ -822,9 +1109,39 @@ def history():
             [item for item in history_records if item.recommendation == "Selected"]
         )
 
+    grouped = {}
+    for item in history_records:
+        display_name = (item.candidate_name or "Candidate").strip()
+        key = display_name.lower()
+        if key not in grouped:
+            grouped[key] = {
+                "key": key,
+                "candidate_name": display_name,
+                "records": [],
+                "count": 0,
+                "best_match": item.match_score,
+                "best_ats": item.ats_score,
+                "latest_at": item.created_at,
+                "has_selected": False,
+            }
+        group = grouped[key]
+        group["records"].append(item)
+        group["count"] += 1
+        if item.match_score > group["best_match"]:
+            group["best_match"] = item.match_score
+        if item.ats_score > group["best_ats"]:
+            group["best_ats"] = item.ats_score
+        if item.created_at > group["latest_at"]:
+            group["latest_at"] = item.created_at
+        if item.recommendation == "Selected":
+            group["has_selected"] = True
+
+    history_groups = list(grouped.values())
+
     return render_template(
         "history.html",
         history=history_records,
+        history_groups=history_groups,
         total_resumes=total_resumes,
         average_ats=average_ats,
         highest_match=highest_match,
@@ -835,17 +1152,46 @@ def history():
 @app.route("/interview-history")
 @login_required
 def interview_history():
-    sessions = InterviewSession.query.filter_by(
+    sessions = InterviewSession.query.options(
+        joinedload(InterviewSession.candidate).load_only(ResumeResult.id, ResumeResult.candidate_name)
+    ).filter_by(
         owner_id=current_user.id
     ).order_by(InterviewSession.created_at.desc()).all()
 
+    grouped = {}
     for session in sessions:
         try:
-            session.question_count = len(json.loads(session.questions))
+            parsed_questions = json.loads(session.questions)
+            session.question_list = [str(q).strip() for q in parsed_questions if str(q).strip()] if isinstance(parsed_questions, list) else []
         except Exception:
-            session.question_count = 0
+            session.question_list = []
+        session.question_count = len(session.question_list)
 
-    return render_template("interview_history.html", sessions=sessions)
+        display_name = ((session.candidate.candidate_name if session.candidate else "") or "Candidate").strip()
+        key = display_name.lower()
+        if key not in grouped:
+            grouped[key] = {
+                "key": key,
+                "candidate_name": display_name,
+                "sessions": [],
+                "session_count": 0,
+                "total_questions": 0,
+                "latest_at": session.created_at,
+            }
+        group = grouped[key]
+        group["sessions"].append(session)
+        group["session_count"] += 1
+        group["total_questions"] += session.question_count
+        if session.created_at > group["latest_at"]:
+            group["latest_at"] = session.created_at
+
+    candidate_groups = list(grouped.values())
+
+    return render_template(
+        "interview_history.html",
+        sessions=sessions,
+        candidate_groups=candidate_groups,
+    )
 
 
 @app.route("/interview-history/<int:id>")
@@ -879,7 +1225,7 @@ def delete_interview_history(id):
     return redirect("/interview-history")
 
 
-@app.route("/delete/<int:id>", methods=["GET", "POST"])
+@app.route("/delete/<int:id>", methods=["POST"])
 @login_required
 def delete(id):
     record = ResumeResult.query.filter_by(id=id, owner_id=current_user.id).first_or_404()
@@ -894,16 +1240,13 @@ def delete(id):
 @login_required
 def view(id):
     data = ResumeResult.query.filter_by(id=id, owner_id=current_user.id).first_or_404()
-    latest_jd = JobDescription.query.filter_by(
-        owner_id=current_user.id
-    ).order_by(
-        JobDescription.created_at.desc()
-    ).first()
 
     return render_template(
         "view.html",
         data=data,
-        latest_jd=latest_jd
+        summary_items=parse_resume_summary(data.resume_summary),
+        matched_skills_list=parse_skills_list(data.matched_skills),
+        missing_skills_list=parse_skills_list(data.missing_skills),
     )
 
 

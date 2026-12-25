@@ -3,8 +3,9 @@
 
 
 <head>
-
-
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>Smart-Hire AI · AI Resume Screening System</title>
     <link rel="icon" type="image/png" href="{{ url_for('static', filename='images/logo.png') }}">
     <link rel="shortcut icon" type="image/png" href="{{ url_for('static', filename='images/logo.png') }}">
@@ -32,8 +33,6 @@
 </head>
 
 <body>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <div id="tsparticles"></div>
     <div id="aiLoader" class="ai-loader" hidden>
         <div class="loader-orb"><i class="bi bi-stars"></i></div>
@@ -62,14 +61,13 @@
                     <span class="user-avatar-circle">{{ current_user.name[:1]|upper }}</span>
                     <span class="user-name-text fw-semibold small text-truncate" style="max-width: 140px;">{{ current_user.name }}</span>
                 </div>
-                <a class="btn btn-outline-danger nav-button" href="/logout" title="Sign out">
-                    <i class="bi bi-box-arrow-right"></i> <span class="d-none d-sm-inline">Logout</span>
-                </a>
+                <form class="d-inline m-0" method="POST" action="/logout">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button class="btn btn-outline-danger nav-button" type="submit" title="Sign out">
+                        <i class="bi bi-box-arrow-right"></i> <span class="d-none d-sm-inline">Logout</span>
+                    </button>
+                </form>
                 {% endif %}
-                <button id="themeToggle" class="btn btn-light nav-button theme-toggle" type="button"
-                    aria-label="Toggle dark mode">
-                    <i class="bi bi-moon-stars-fill"></i>
-                </button>
             </div>
         </nav>
 
@@ -145,6 +143,7 @@
                         </h3>
 
                         <form id="uploadForm" method="POST" enctype="multipart/form-data">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
                             <div class="mb-4">
 
@@ -208,8 +207,7 @@
                         <option value="">{% if candidates %}Select a candidate{% else %}Upload and analyze a resume
                             first{% endif %}</option>
                         {% for candidate in candidates %}
-                        <option value="{{ candidate.id }}">{{ candidate.candidate_name }} · ATS {{ candidate.ats_score
-                            }}%</option>
+                        <option value="{{ candidate.id }}">{{ candidate.candidate_name }} · ATS {{ '%.3f'|format(candidate.ats_score) }}%</option>
                         {% endfor %}
                     </select>
                 </div>
@@ -485,14 +483,6 @@
 
         {% endif %}
     </div>
-    <div class="row">
-        <div class="col-md-5">
-            <!-- Upload Form -->
-        </div>
-        <div class="col-md-7">
-            <!-- Results Section -->
-        </div>
-    </div>
 
     <!-- Bootstrap JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.7/dist/js/bootstrap.bundle.min.js"></script>
@@ -514,12 +504,13 @@
                     value: isMobile ? 15 : 30
                 },
                 color: {
-                    value: "#2563eb"
+                    value: "#7B9669"
                 },
                 links: {
                     enable: !isMobile,
-                    color: "#93c5fd",
-                    distance: 140
+                    color: "#6C8480",
+                    opacity: 0.28,
+                    distance: 145
                 },
                 move: {
                     enable: true,
