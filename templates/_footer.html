@@ -1,0 +1,68 @@
+<footer class="app-footer container" aria-label="Site footer">
+    <div class="footer-glass">
+        <div class="row g-4 align-items-start">
+            <div class="col-lg-4">
+                <a class="footer-brand" href="{{ '/' if current_user.is_authenticated else '/login' }}">
+                    <img src="{{ url_for('static', filename='images/logo.png') }}" alt="Smart-Hire AI logo">
+                    <span>Smart-Hire AI</span>
+                </a>
+                <p class="footer-tagline mb-0 mt-2">
+                    AI-powered resume screening, semantic matching, ATS scoring, and evidence-grounded interview assistance.
+                </p>
+                <div class="d-flex flex-wrap gap-2 mt-3">
+                    <span class="footer-chip"><i class="bi bi-stars"></i> Gemini AI</span>
+                    <span class="footer-chip"><i class="bi bi-filetype-py"></i> Flask</span>
+                    <span class="footer-chip"><i class="bi bi-database-check"></i> Supabase</span>
+                </div>
+            </div>
+
+            <div class="col-6 col-md-4 col-lg-3">
+                <h6 class="footer-heading">Navigation</h6>
+                <ul class="footer-links list-unstyled mb-0">
+                    {% if current_user.is_authenticated %}
+                    <li><a href="/"><i class="bi bi-house-door"></i> Dashboard</a></li>
+                    <li><a href="/history"><i class="bi bi-clock-history"></i> History</a></li>
+                    <li><a href="/interview-history"><i class="bi bi-bookmark-star"></i> Saved Answers</a></li>
+                    <li><a href="/#interview-assistant"><i class="bi bi-chat-square-text"></i> AI Interview</a></li>
+                    {% else %}
+                    <li><a href="/login"><i class="bi bi-box-arrow-in-right"></i> Sign In</a></li>
+                    <li><a href="/register"><i class="bi bi-person-plus"></i> Create Account</a></li>
+                    <li><a href="/forgot-password"><i class="bi bi-shield-lock"></i> Forgot Password</a></li>
+                    {% endif %}
+                </ul>
+            </div>
+
+            <div class="col-6 col-md-4 col-lg-3">
+                <h6 class="footer-heading">Team</h6>
+                <ul class="footer-links list-unstyled mb-0">
+                    <li>
+                        <a href="https://www.linkedin.com/in/mayankphogaat/" target="_blank" rel="noopener noreferrer">
+                            <i class="bi bi-linkedin"></i> Mayank Phogaat
+                        </a>
+                    </li>
+                    <li>
+                        <a href="https://www.linkedin.com/in/amanchauhan1/" target="_blank" rel="noopener noreferrer">
+                            <i class="bi bi-linkedin"></i> Aman Chauhan
+                        </a>
+                    </li>
+                </ul>
+            </div>
+
+            <div class="col-12 col-md-4 col-lg-2">
+                <h6 class="footer-heading">Source Code</h6>
+                <ul class="footer-links list-unstyled mb-0">
+                    <li>
+                        <a href="https://github.com/phogaat-mayank/Smart-Hire-AI" target="_blank" rel="noopener noreferrer">
+                            <i class="bi bi-github"></i> GitHub Repo
+                        </a>
+                    </li>
+                </ul>
+            </div>
+        </div>
+
+        <div class="footer-bottom mt-4 pt-3 d-flex flex-wrap justify-content-between align-items-center gap-2">
+            <span>&copy; {{ current_year }} Smart-Hire AI · Built by <strong>Mayank Phogaat</strong> &amp; <strong>Aman Chauhan</strong>.</span>
+            <span class="footer-note"><i class="bi bi-shield-check"></i> Private recruiter workspace &amp; isolated candidate data</span>
+        </div>
+    </div>
+</footer>
