@@ -48,6 +48,8 @@ html {
 body {
     font-family: 'Poppins', system-ui, -apple-system, sans-serif;
     min-height: 100vh;
+    display: flex;
+    flex-direction: column;
     background-color: var(--cloud);
     background-image:
         radial-gradient(ellipse 65% 55% at 8% 10%, rgba(123, 150, 105, 0.34) 0%, transparent 60%),
@@ -881,6 +883,126 @@ hr {
     width: 70px;
     height: 70px;
     object-fit: contain;
+}
+
+/* ===========================
+   FROSTED GLASS FOOTER
+=========================== */
+
+.app-footer {
+    margin-top: auto;
+    padding-top: 40px;
+    padding-bottom: 24px;
+}
+
+.footer-glass {
+    padding: 30px 34px 22px;
+    border-radius: 24px;
+    background: rgba(244, 245, 243, 0.62);
+    backdrop-filter: var(--glass-blur);
+    -webkit-backdrop-filter: var(--glass-blur);
+    border: 1px solid rgba(64, 78, 59, 0.16);
+    box-shadow: 0 14px 36px rgba(64, 78, 59, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+}
+
+.footer-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    color: var(--forest-dark);
+    font-weight: 700;
+    font-size: 1.12rem;
+    text-decoration: none;
+    letter-spacing: -0.01em;
+}
+
+.footer-brand:hover {
+    color: var(--sage-dark);
+}
+
+.footer-brand img {
+    width: 36px;
+    height: 36px;
+    object-fit: contain;
+    filter: drop-shadow(0 2px 6px rgba(64, 78, 59, 0.18));
+}
+
+.footer-tagline {
+    max-width: 360px;
+    font-size: 0.88rem;
+    line-height: 1.6;
+    color: var(--text-muted);
+}
+
+.footer-heading {
+    font-size: 0.78rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--forest);
+    margin-bottom: 12px;
+}
+
+.footer-links {
+    display: grid;
+    gap: 8px;
+}
+
+.footer-links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-secondary);
+    text-decoration: none;
+    font-size: 0.9rem;
+    font-weight: 500;
+    transition: color .2s ease, transform .2s ease;
+}
+
+.footer-links a:hover {
+    color: var(--sage-dark);
+    transform: translateX(3px);
+}
+
+.footer-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--forest-dark);
+    background: rgba(186, 200, 177, 0.38);
+    border: 1px solid rgba(108, 132, 128, 0.32);
+    backdrop-filter: blur(8px);
+}
+
+.footer-chip i {
+    color: var(--sage-dark);
+}
+
+.footer-bottom {
+    border-top: 1px solid rgba(64, 78, 59, 0.14);
+    font-size: 0.82rem;
+    color: var(--text-muted);
+}
+
+.footer-note {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.footer-note i {
+    color: var(--sage-dark);
+}
+
+@media (max-width: 576px) {
+    .footer-glass {
+        padding: 22px 20px 18px;
+        border-radius: 18px;
+    }
 }
 
 @keyframes growBar {

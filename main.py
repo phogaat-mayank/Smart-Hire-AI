@@ -222,6 +222,11 @@ def add_cache_headers(response):
     return response
 
 
+@app.context_processor
+def inject_current_year():
+    return {"current_year": datetime.utcnow().year}
+
+
 @app.errorhandler(413)
 def request_entity_too_large(error):
     flash("Uploaded files are too large. Maximum total upload size is 10 MB.", "danger")
