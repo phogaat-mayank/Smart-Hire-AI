@@ -222,6 +222,19 @@ def add_cache_headers(response):
     return response
 
 
+@app.url_defaults
+def add_static_version(endpoint, values):
+    """Automatically append ?v=<mtime> to static URLs so CSS/JS updates show immediately on live deploys."""
+    if endpoint == "static":
+        filename = values.get("filename")
+        if filename and "v" not in values:
+            file_path = os.path.join(app.static_folder, filename)
+            try:
+                values["v"] = int(os.stat(file_path).st_mtime)
+            except OSError:
+                pass
+
+
 @app.context_processor
 def inject_current_year():
     return {"current_year": datetime.utcnow().year}
