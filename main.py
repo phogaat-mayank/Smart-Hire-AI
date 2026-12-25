@@ -90,7 +90,9 @@ print(f"Semantic matching configured: Gemini ({EMBEDDING_MODEL}) with TF-IDF fal
 # Database Config (Dynamic: PostgreSQL for Cloud, SQLite for Local)
 database_url = os.getenv("DATABASE_URL", "sqlite:///results.db")
 if database_url.startswith("postgres://"):
-    database_url = database_url.replace("postgres://", "postgresql://", 1)
+    database_url = database_url.replace("postgres://", "postgresql+psycopg2://", 1)
+elif database_url.startswith("postgresql://"):
+    database_url = database_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 app.config['SQLALCHEMY_DATABASE_URI'] = database_url
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
