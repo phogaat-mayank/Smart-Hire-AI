@@ -78,11 +78,17 @@ document.addEventListener("DOMContentLoaded", () => {
     const answerBox = document.getElementById("interviewAnswer");
 
     if (askButton && candidateSelect && questionInput && answerBox) {
-        const showMessage = (title, message) => {
+        const showMessage = (title, message, isError = false) => {
             answerBox.hidden = false;
+            answerBox.classList.toggle("is-error", isError);
             answerBox.replaceChildren();
             const heading = document.createElement("h5");
-            heading.textContent = title;
+            if (isError) {
+                const icon = document.createElement("i");
+                icon.className = "bi bi-exclamation-triangle-fill me-2";
+                heading.append(icon);
+            }
+            heading.append(document.createTextNode(title));
             const text = document.createElement("p");
             text.textContent = message;
             answerBox.append(heading, text);
@@ -90,6 +96,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const showAnswers = (candidate, answers, historyId) => {
             answerBox.hidden = false;
+            answerBox.classList.remove("is-error");
             answerBox.replaceChildren();
             const heading = document.createElement("h5");
             heading.textContent = `${answers.length} answer${answers.length === 1 ? "" : "s"} for ${candidate}`;
@@ -149,12 +156,12 @@ document.addEventListener("DOMContentLoaded", () => {
             const questions = questionInput.value.split("\n").map(question => question.trim()).filter(Boolean);
 
             if (!selectedCandidateId || !questions.length) {
-                showMessage("Questions required", "Please select a candidate and add at least one question.");
+                showMessage("Questions required", "Please select a candidate and add at least one question.", true);
                 return;
             }
 
             if (!window.isAuthenticated && questions.length > 10) {
-                showMessage("Guest limit reached", "Guest mode allows up to 10 interview questions at once. Sign in or create an account for unlimited questions.");
+                showMessage("Guest limit reached", "Guest mode allows up to 10 interview questions at once. Sign in or create an account for unlimited questions.", true);
                 return;
             }
 
@@ -174,14 +181,14 @@ document.addEventListener("DOMContentLoaded", () => {
                 });
                 const data = await response.json();
                 if (response.status === 401 && data.auth_required) {
-                    showMessage("Sign in required", data.error);
+                    showMessage("Sign in required", data.error, true);
                     window.openAuthModal?.(data.error);
                     return;
                 }
                 if (!response.ok) throw new Error(data.error || "Unable to generate answers.");
                 showAnswers(data.candidate, data.answers, data.history_id);
             } catch (error) {
-                showMessage("Unable to answer right now", error.message);
+                showMessage("Unable to answer right now", error.message, true);
             } finally {
                 askButton.disabled = false;
                 askButton.innerHTML = '<i class="bi bi-send-fill"></i> Get Answers';

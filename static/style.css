@@ -645,6 +645,23 @@ hr {
 .live-answer p { margin-bottom: 10px; color: var(--text-secondary); }
 .live-answer p:last-child { margin-bottom: 0; color: var(--text-muted); font-size: .9rem; }
 
+.live-answer.is-error {
+    background: #fef2f2;
+    border: 1px solid #f87171;
+    border-left: 5px solid #dc2626;
+    box-shadow: 0 8px 20px rgba(220, 38, 38, 0.14);
+}
+
+.live-answer.is-error h5 {
+    color: #b91c1c;
+}
+
+.live-answer.is-error p,
+.live-answer.is-error p:last-child {
+    color: #7f1d1d;
+    font-weight: 500;
+}
+
 .answer-list {
     display: grid;
     gap: 12px;
