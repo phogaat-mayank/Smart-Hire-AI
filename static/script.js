@@ -126,6 +126,18 @@ document.addEventListener("DOMContentLoaded", () => {
                 historyLink.href = `/interview-history/${historyId}`;
                 historyLink.innerHTML = '<i class="bi bi-bookmark-check"></i> View saved answers';
                 answerBox.append(historyLink);
+            } else if (!window.isAuthenticated) {
+                const note = document.createElement("div");
+                note.className = "d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3 pt-2 border-top small text-muted";
+                const noteText = document.createElement("span");
+                noteText.textContent = "Guest preview used (up to 10 questions). Sign in or create an account to save answers and ask more.";
+                const signInBtn = document.createElement("button");
+                signInBtn.type = "button";
+                signInBtn.className = "btn btn-outline-primary btn-sm";
+                signInBtn.innerHTML = '<i class="bi bi-box-arrow-in-right me-1"></i> Sign In';
+                signInBtn.addEventListener("click", () => window.openAuthModal?.("Sign in to save answers and continue using AI Interview Assistant."));
+                note.append(noteText, signInBtn);
+                answerBox.append(note);
             }
         };
 
@@ -138,6 +150,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
             if (!selectedCandidateId || !questions.length) {
                 showMessage("Questions required", "Please select a candidate and add at least one question.");
+                return;
+            }
+
+            if (!window.isAuthenticated && questions.length > 10) {
+                showMessage("Guest limit reached", "Guest mode allows up to 10 interview questions at once. Sign in or create an account for unlimited questions.");
                 return;
             }
 
@@ -156,6 +173,11 @@ document.addEventListener("DOMContentLoaded", () => {
                     body: JSON.stringify({ candidate_id: selectedCandidateId, questions })
                 });
                 const data = await response.json();
+                if (response.status === 401 && data.auth_required) {
+                    showMessage("Sign in required", data.error);
+                    window.openAuthModal?.(data.error);
+                    return;
+                }
                 if (!response.ok) throw new Error(data.error || "Unable to generate answers.");
                 showAnswers(data.candidate, data.answers, data.history_id);
             } catch (error) {
@@ -168,6 +190,139 @@ document.addEventListener("DOMContentLoaded", () => {
 
         questionInput.addEventListener("keydown", event => {
             if ((event.ctrlKey || event.metaKey) && event.key === "Enter") askButton.click();
+        });
+    }
+
+    // In-page Auth Modal (login / register without leaving current page)
+    const authModalEl = document.getElementById("authModal");
+    if (authModalEl && typeof bootstrap !== "undefined") {
+        const authModal = new bootstrap.Modal(authModalEl);
+        const modalSubtitle = document.getElementById("authModalSubtitle");
+        const modalError = document.getElementById("authModalError");
+        let pendingNextUrl = null;
+
+        const showModalError = (msg) => {
+            if (!modalError) return;
+            if (!msg) {
+                modalError.hidden = true;
+                modalError.textContent = "";
+                return;
+            }
+            modalError.textContent = msg;
+            modalError.hidden = false;
+        };
+
+        window.openAuthModal = (subtitle, nextUrl = null) => {
+            pendingNextUrl = nextUrl;
+            showModalError("");
+            if (modalSubtitle) {
+                modalSubtitle.textContent = subtitle || "Access your saved history, interviews, and unlimited features.";
+            }
+            authModal.show();
+        };
+
+        document.getElementById("openAuthModalBtn")?.addEventListener("click", () => {
+            window.openAuthModal("Sign in or create a free account to unlock History, Saved Answers, and unlimited AI interviews.");
+        });
+
+        document.querySelectorAll('a[data-requires-auth="true"]').forEach(link => {
+            link.addEventListener("click", event => {
+                if (!window.isAuthenticated) {
+                    event.preventDefault();
+                    const label = link.textContent.trim() || "this page";
+                    window.openAuthModal(`Sign in or create a free account to access ${label}.`, link.getAttribute("href"));
+                }
+            });
+        });
+
+        const applyAuthenticatedState = (user, newCsrfToken) => {
+            window.isAuthenticated = true;
+            if (newCsrfToken) {
+                const meta = document.querySelector('meta[name="csrf-token"]');
+                if (meta) meta.setAttribute("content", newCsrfToken);
+                document.querySelectorAll('input[name="csrf_token"]').forEach(inp => {
+                    inp.value = newCsrfToken;
+                });
+            }
+            const navAuth = document.getElementById("navAuthControls");
+            if (navAuth && user) {
+                const initial = (user.name || "U").trim().charAt(0).toUpperCase();
+                const badge = document.createElement("div");
+                badge.className = "user-profile-badge d-none d-lg-flex align-items-center gap-2 px-3 py-2 rounded-3 bg-white shadow-sm border";
+                const avatar = document.createElement("span");
+                avatar.className = "user-avatar-circle";
+                avatar.textContent = initial;
+                const nameSpan = document.createElement("span");
+                nameSpan.className = "user-name-text fw-semibold small text-truncate";
+                nameSpan.style.maxWidth = "140px";
+                nameSpan.textContent = user.name || "Account";
+                badge.append(avatar, nameSpan);
+
+                const logoutForm = document.createElement("form");
+                logoutForm.className = "d-inline m-0";
+                logoutForm.method = "POST";
+                logoutForm.action = "/logout";
+                const csrfInput = document.createElement("input");
+                csrfInput.type = "hidden";
+                csrfInput.name = "csrf_token";
+                csrfInput.value = newCsrfToken || "";
+                const logoutBtn = document.createElement("button");
+                logoutBtn.className = "btn btn-outline-danger nav-button";
+                logoutBtn.type = "submit";
+                logoutBtn.title = "Sign out";
+                logoutBtn.innerHTML = '<i class="bi bi-box-arrow-right"></i> <span class="d-none d-sm-inline">Logout</span>';
+                logoutForm.append(csrfInput, logoutBtn);
+
+                navAuth.replaceChildren(badge, logoutForm);
+            }
+        };
+
+        const handleAuthForm = (formId, defaultError) => {
+            const form = document.getElementById(formId);
+            if (!form) return;
+            form.addEventListener("submit", async event => {
+                event.preventDefault();
+                showModalError("");
+                const submitBtn = form.querySelector('button[type="submit"]');
+                const originalHtml = submitBtn ? submitBtn.innerHTML : "";
+                if (submitBtn) {
+                    submitBtn.disabled = true;
+                    submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Please wait...';
+                }
+                try {
+                    const response = await fetch(form.getAttribute("action"), {
+                        method: "POST",
+                        headers: { "X-Requested-With": "fetch" },
+                        body: new FormData(form)
+                    });
+                    const data = await response.json();
+                    if (!response.ok || !data.ok) {
+                        showModalError(data.error || defaultError);
+                        return;
+                    }
+                    applyAuthenticatedState(data.user, data.csrf_token);
+                    authModal.hide();
+                    if (pendingNextUrl) {
+                        const target = pendingNextUrl;
+                        pendingNextUrl = null;
+                        window.location.href = target;
+                    }
+                } catch (err) {
+                    showModalError("Something went wrong. Please try again.");
+                } finally {
+                    if (submitBtn) {
+                        submitBtn.disabled = false;
+                        submitBtn.innerHTML = originalHtml;
+                    }
+                }
+            });
+        };
+
+        handleAuthForm("modalLoginForm", "Invalid email or password.");
+        handleAuthForm("modalRegisterForm", "Unable to create account.");
+
+        document.querySelectorAll('#authModalTabs button[data-bs-toggle="pill"]').forEach(tab => {
+            tab.addEventListener("shown.bs.tab", () => showModalError(""));
         });
     }
 

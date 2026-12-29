@@ -20,7 +20,7 @@ from flask import (
     session as flask_session,
     url_for,
 )
-from flask_wtf.csrf import CSRFError, CSRFProtect
+from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from flask_login import (
     LoginManager,
@@ -766,9 +766,39 @@ def is_valid_interview_question(text_q):
 
 # ================= AUTHENTICATION ROUTES =================
 
+def is_ajax_request():
+    return request.headers.get("X-Requested-With") == "fetch" or request.accept_mimetypes.best == "application/json"
+
+
+def claim_guest_session_data(user_id):
+    """Attach resumes/JD created during this browser's guest session to the newly signed-in user."""
+    guest_ids = [int(i) for i in flask_session.get("guest_report_ids", []) if str(i).isdigit()]
+    guest_jd_id = flask_session.get("guest_jd_id")
+    changed = False
+    if guest_ids:
+        ResumeResult.query.filter(
+            ResumeResult.id.in_(guest_ids),
+            ResumeResult.owner_id.is_(None)
+        ).update({ResumeResult.owner_id: user_id}, synchronize_session=False)
+        changed = True
+    if guest_jd_id:
+        JobDescription.query.filter(
+            JobDescription.id == guest_jd_id,
+            JobDescription.owner_id.is_(None)
+        ).update({JobDescription.owner_id: user_id}, synchronize_session=False)
+        changed = True
+    if changed:
+        db.session.commit()
+    flask_session.pop("guest_report_ids", None)
+    flask_session.pop("guest_jd_id", None)
+    flask_session.pop("guest_interview_used", None)
+
+
 @app.route("/register", methods=["GET", "POST"])
 def register():
     if current_user.is_authenticated:
+        if is_ajax_request():
+            return jsonify({"ok": True, "user": {"name": current_user.name}, "csrf_token": generate_csrf()})
         return redirect(url_for("index"))
 
     if request.method == "POST":
@@ -776,25 +806,36 @@ def register():
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
         confirm_password = request.form.get("confirm_password", "")
+        ajax = is_ajax_request()
 
         if not name:
+            if ajax:
+                return jsonify({"ok": False, "error": "Full name is required."}), 400
             flash("Full name is required.", "danger")
             return render_template("register.html", name=name, email=email)
 
         if not email or not re.match(r"^[^@]+@[^@]+\.[^@]+$", email):
+            if ajax:
+                return jsonify({"ok": False, "error": "Please enter a valid email address."}), 400
             flash("Please enter a valid email address.", "danger")
             return render_template("register.html", name=name, email=email)
 
         if len(password) < 6:
+            if ajax:
+                return jsonify({"ok": False, "error": "Password must be at least 6 characters long."}), 400
             flash("Password must be at least 6 characters long.", "danger")
             return render_template("register.html", name=name, email=email)
 
         if password != confirm_password:
+            if ajax:
+                return jsonify({"ok": False, "error": "Passwords do not match."}), 400
             flash("Passwords do not match.", "danger")
             return render_template("register.html", name=name, email=email)
 
         existing_user = User.query.filter(func.lower(User.email) == email).first()
         if existing_user:
+            if ajax:
+                return jsonify({"ok": False, "error": "An account with this email already exists. Please sign in instead."}), 409
             flash("An account with this email already exists. Please log in.", "warning")
             return redirect(url_for("login"))
 
@@ -807,6 +848,9 @@ def register():
         db.session.commit()
 
         login_user(user)
+        claim_guest_session_data(user.id)
+        if ajax:
+            return jsonify({"ok": True, "user": {"name": user.name}, "csrf_token": generate_csrf()})
         flash(f"Welcome to Smart-Hire AI, {user.name}! Your account is ready.", "success")
         return redirect(url_for("index"))
 
@@ -816,26 +860,36 @@ def register():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if current_user.is_authenticated:
+        if is_ajax_request():
+            return jsonify({"ok": True, "user": {"name": current_user.name}, "csrf_token": generate_csrf()})
         return redirect(url_for("index"))
 
     if request.method == "POST":
         email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
         remember = bool(request.form.get("remember"))
+        ajax = is_ajax_request()
 
         if not email or not password:
+            if ajax:
+                return jsonify({"ok": False, "error": "Please provide both email and password."}), 400
             flash("Please provide both email and password.", "danger")
             return render_template("login.html", email=email)
 
         user = User.query.filter(func.lower(User.email) == email).first()
         if user and check_password_hash(user.password_hash, password):
             login_user(user, remember=remember)
+            claim_guest_session_data(user.id)
+            if ajax:
+                return jsonify({"ok": True, "user": {"name": user.name}, "csrf_token": generate_csrf()})
             flash(f"Welcome back, {user.name}!", "success")
             next_url = request.args.get("next")
             if next_url and is_safe_url(next_url):
                 return redirect(next_url)
             return redirect(url_for("index"))
         else:
+            if ajax:
+                return jsonify({"ok": False, "error": "Invalid email or password. Please try again."}), 401
             flash("Invalid email or password. Please try again.", "danger")
             return render_template("login.html", email=email)
 
@@ -920,26 +974,24 @@ def index():
     results = []
     is_guest = not current_user.is_authenticated
 
-    # After a guest uses their 1 free screening, revisiting or screening again redirects to sign in
-    if is_guest and flask_session.get("guest_used"):
-        flash("You've used your free guest screening. Please sign in or create a free account to continue.", "info")
-        return redirect(url_for("login"))
-
     if request.method == "POST":
         try:
             resume_files = [f for f in request.files.getlist("resume") if f and f.filename]
             job_description = request.form.get("job_description", "").strip()
 
-            if is_guest and len(resume_files) > 2:
-                flash("Guest trial allows up to 2 PDFs. Please upload 1 or 2 resumes, or sign in for unlimited uploads.", "warning")
-                return render_template("index.html", results=[], candidates=[])
-
             if not job_description:
                 flash("Please enter a job description to screen resumes against.", "danger")
-                candidates = [] if is_guest else ResumeResult.query.options(
-                    defer(ResumeResult.resume_text),
-                    defer(ResumeResult.ai_interview)
-                ).filter_by(owner_id=current_user.id).order_by(ResumeResult.created_at.desc()).all()
+                if is_guest:
+                    guest_ids = flask_session.get("guest_report_ids", [])
+                    candidates = ResumeResult.query.options(
+                        defer(ResumeResult.resume_text),
+                        defer(ResumeResult.ai_interview)
+                    ).filter(ResumeResult.id.in_(guest_ids), ResumeResult.owner_id.is_(None)).order_by(ResumeResult.created_at.desc()).limit(25).all() if guest_ids else []
+                else:
+                    candidates = ResumeResult.query.options(
+                        defer(ResumeResult.resume_text),
+                        defer(ResumeResult.ai_interview)
+                    ).filter_by(owner_id=current_user.id).order_by(ResumeResult.created_at.desc()).limit(25).all()
                 return render_template("index.html", results=results, candidates=candidates)
 
             owner_id = None if is_guest else current_user.id
@@ -949,6 +1001,8 @@ def index():
             )
             db.session.add(jd)
             db.session.commit()
+            if is_guest:
+                flask_session["guest_jd_id"] = jd.id
             jd_skills = extract_jd_skills(job_description)
 
             resume_texts = []
@@ -1022,9 +1076,10 @@ def index():
                 db.session.commit()
 
                 if is_guest:
-                    flask_session["guest_used"] = True
-                    flask_session["guest_report_ids"] = [rr.id for rr in resume_objects]
-                    flask_session["guest_downloads_used"] = []
+                    existing_ids = list(flask_session.get("guest_report_ids", []))
+                    existing_ids.extend(rr.id for rr in resume_objects)
+                    # Keep the newest 25 IDs so the signed session cookie stays compact
+                    flask_session["guest_report_ids"] = existing_ids[-25:]
 
                 for i, rr in enumerate(resume_objects):
                     results.append((
@@ -1046,16 +1101,29 @@ def index():
             print("Error in resume analysis POST handler:", e)
             flash(f"Error processing resumes: {e}", "danger")
 
-    candidates = [] if is_guest else ResumeResult.query.options(
-        defer(ResumeResult.resume_text),
-        defer(ResumeResult.ai_interview)
-    ).filter_by(owner_id=current_user.id).order_by(ResumeResult.created_at.desc()).limit(25).all()
+    if is_guest:
+        guest_ids = flask_session.get("guest_report_ids", [])
+        candidates = ResumeResult.query.options(
+            defer(ResumeResult.resume_text),
+            defer(ResumeResult.ai_interview)
+        ).filter(ResumeResult.id.in_(guest_ids), ResumeResult.owner_id.is_(None)).order_by(ResumeResult.created_at.desc()).limit(25).all() if guest_ids else []
+    else:
+        candidates = ResumeResult.query.options(
+            defer(ResumeResult.resume_text),
+            defer(ResumeResult.ai_interview)
+        ).filter_by(owner_id=current_user.id).order_by(ResumeResult.created_at.desc()).limit(25).all()
     return render_template("index.html", results=results, candidates=candidates)
 
 
 @app.route("/api/interview-answer", methods=["POST"])
-@login_required
 def interview_answer():
+    is_guest = not current_user.is_authenticated
+    if is_guest and flask_session.get("guest_interview_used"):
+        return jsonify({
+            "error": "You've used your free guest interview session. Please sign in or create an account to continue.",
+            "auth_required": True,
+        }), 401
+
     payload = request.get_json(silent=True) or {}
     candidate_id = payload.get("candidate_id")
     raw_questions = payload.get("questions") or []
@@ -1067,6 +1135,11 @@ def interview_answer():
     if not candidate_id or not questions:
         return jsonify({"error": "Please select a candidate and enter at least one question."}), 400
 
+    if is_guest and len(questions) > 10:
+        return jsonify({
+            "error": "Guest mode allows up to 10 interview questions at once. Sign in or create an account for unlimited questions."
+        }), 400
+
     invalid_questions = [question for question in questions if not is_valid_interview_question(question)]
     if invalid_questions:
         return jsonify({
@@ -1074,11 +1147,26 @@ def interview_answer():
             "invalid_questions": invalid_questions
         }), 400
 
-    candidate = ResumeResult.query.filter_by(id=candidate_id, owner_id=current_user.id).first()
+    if is_guest:
+        try:
+            cid = int(candidate_id)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Selected candidate was not found."}), 404
+        if cid not in flask_session.get("guest_report_ids", []):
+            return jsonify({"error": "Selected candidate was not found."}), 404
+        candidate = ResumeResult.query.filter_by(id=cid, owner_id=None).first()
+    else:
+        candidate = ResumeResult.query.filter_by(id=candidate_id, owner_id=current_user.id).first()
+
     if not candidate:
         return jsonify({"error": "Selected candidate was not found."}), 404
 
-    latest_jd = JobDescription.query.filter_by(owner_id=current_user.id).order_by(JobDescription.created_at.desc()).first()
+    if is_guest:
+        guest_jd_id = flask_session.get("guest_jd_id")
+        latest_jd = JobDescription.query.filter_by(id=guest_jd_id, owner_id=None).first() if guest_jd_id else None
+    else:
+        latest_jd = JobDescription.query.filter_by(owner_id=current_user.id).order_by(JobDescription.created_at.desc()).first()
+
     job_context = latest_jd.job_description if latest_jd else ""
     job_context += (
         f"\n\nScreening Metrics:\nMatch Score: {candidate.match_score:.3f}%"
@@ -1094,6 +1182,15 @@ def interview_answer():
 
     if not answers:
         return jsonify({"error": "AI answer is temporarily unavailable. Please try again."}), 502
+
+    if is_guest:
+        flask_session["guest_interview_used"] = True
+        return jsonify({
+            "candidate": candidate.candidate_name,
+            "answers": answers,
+            "history_id": None,
+            "guest": True,
+        })
 
     interview_session = InterviewSession(
         candidate_id=candidate.id,
@@ -1286,18 +1383,13 @@ def download_report(id):
     if current_user.is_authenticated:
         candidate = ResumeResult.query.filter_by(id=id, owner_id=current_user.id).first_or_404()
     else:
-        allowed_ids = flask_session.get("guest_report_ids", [])
-        used_ids = flask_session.get("guest_downloads_used", [])
-        if id not in allowed_ids or id in used_ids:
+        if id not in flask_session.get("guest_report_ids", []):
             flash("Please sign in or create a free account to download reports.", "info")
             return redirect(url_for("login", next=request.path))
         candidate = ResumeResult.query.filter_by(id=id, owner_id=None).first()
         if not candidate:
             flash("Please sign in or create a free account to download reports.", "info")
             return redirect(url_for("login", next=request.path))
-        updated_used = list(used_ids)
-        updated_used.append(id)
-        flask_session["guest_downloads_used"] = updated_used
 
     pdf = build_candidate_report(candidate)
     safe_name = "".join(char if char.isalnum() else "_" for char in candidate.candidate_name)

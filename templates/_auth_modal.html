@@ -1,0 +1,98 @@
+<div class="modal fade" id="authModal" tabindex="-1" aria-labelledby="authModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content auth-modal-content">
+            <div class="modal-header border-0 pb-0">
+                <div>
+                    <h4 class="modal-title fw-bold mb-0" id="authModalLabel">Sign in to continue</h4>
+                    <p class="text-muted small mb-0 mt-1" id="authModalSubtitle">Access your saved history, interviews, and unlimited features.</p>
+                </div>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+
+            <div class="modal-body pt-3">
+                <ul class="nav nav-pills auth-modal-tabs mb-3" id="authModalTabs" role="tablist">
+                    <li class="nav-item flex-fill" role="presentation">
+                        <button class="nav-link active w-100" id="modal-login-tab" data-bs-toggle="pill"
+                            data-bs-target="#modal-login-pane" type="button" role="tab" aria-controls="modal-login-pane" aria-selected="true">
+                            Sign In
+                        </button>
+                    </li>
+                    <li class="nav-item flex-fill" role="presentation">
+                        <button class="nav-link w-100" id="modal-register-tab" data-bs-toggle="pill"
+                            data-bs-target="#modal-register-pane" type="button" role="tab" aria-controls="modal-register-pane" aria-selected="false">
+                            Create Account
+                        </button>
+                    </li>
+                </ul>
+
+                <div id="authModalError" class="alert alert-danger py-2 px-3 small" role="alert" hidden></div>
+
+                <div class="tab-content">
+                    <div class="tab-pane fade show active" id="modal-login-pane" role="tabpanel" aria-labelledby="modal-login-tab">
+                        <form id="modalLoginForm" method="POST" action="/login" novalidate>
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <div class="mb-3">
+                                <label for="modalLoginEmail" class="form-label fw-semibold small">Email address</label>
+                                <input type="email" class="form-control" id="modalLoginEmail" name="email" placeholder="name@company.com" required autocomplete="email">
+                            </div>
+                            <div class="mb-3">
+                                <label for="modalLoginPassword" class="form-label fw-semibold small">Password</label>
+                                <div class="input-group">
+                                    <input type="password" class="form-control" id="modalLoginPassword" name="password" placeholder="Enter your password" required autocomplete="current-password">
+                                    <button class="btn btn-outline-secondary toggle-password-btn" type="button" data-target="modalLoginPassword" aria-label="Toggle password visibility">
+                                        <i class="bi bi-eye"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="d-flex justify-content-between align-items-center mb-3">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" id="modalRemember" name="remember" checked>
+                                    <label class="form-check-label text-muted small" for="modalRemember">Remember me</label>
+                                </div>
+                                <a href="/forgot-password" class="small fw-semibold text-decoration-none">Forgot password?</a>
+                            </div>
+                            <button type="submit" class="btn btn-primary w-100 py-2 fw-bold">
+                                <i class="bi bi-box-arrow-in-right me-1"></i> Sign In
+                            </button>
+                        </form>
+                    </div>
+
+                    <div class="tab-pane fade" id="modal-register-pane" role="tabpanel" aria-labelledby="modal-register-tab">
+                        <form id="modalRegisterForm" method="POST" action="/register" novalidate>
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <div class="mb-3">
+                                <label for="modalRegName" class="form-label fw-semibold small">Full name</label>
+                                <input type="text" class="form-control" id="modalRegName" name="name" placeholder="Jane Doe" required autocomplete="name">
+                            </div>
+                            <div class="mb-3">
+                                <label for="modalRegEmail" class="form-label fw-semibold small">Email address</label>
+                                <input type="email" class="form-control" id="modalRegEmail" name="email" placeholder="name@company.com" required autocomplete="email">
+                            </div>
+                            <div class="mb-3">
+                                <label for="modalRegPassword" class="form-label fw-semibold small">Password</label>
+                                <div class="input-group">
+                                    <input type="password" class="form-control" id="modalRegPassword" name="password" placeholder="At least 6 characters" required autocomplete="new-password" minlength="6">
+                                    <button class="btn btn-outline-secondary toggle-password-btn" type="button" data-target="modalRegPassword" aria-label="Toggle password visibility">
+                                        <i class="bi bi-eye"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="mb-3">
+                                <label for="modalRegConfirm" class="form-label fw-semibold small">Confirm Password</label>
+                                <div class="input-group">
+                                    <input type="password" class="form-control" id="modalRegConfirm" name="confirm_password" placeholder="Repeat your password" required autocomplete="new-password">
+                                    <button class="btn btn-outline-secondary toggle-password-btn" type="button" data-target="modalRegConfirm" aria-label="Toggle password visibility">
+                                        <i class="bi bi-eye"></i>
+                                    </button>
+                                </div>
+                            </div>
+                            <button type="submit" class="btn btn-primary w-100 py-2 fw-bold">
+                                <i class="bi bi-person-check-fill me-1"></i> Create Account
+                            </button>
+                        </form>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>

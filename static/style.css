@@ -1021,6 +1021,47 @@ hr {
     }
 }
 
+/* ===========================
+   IN-PAGE AUTH MODAL (GLASS)
+=========================== */
+
+.modal-backdrop.show {
+    opacity: 0.45;
+    background-color: #2C3629;
+}
+
+.auth-modal-content {
+    background: rgba(244, 245, 243, 0.88);
+    backdrop-filter: blur(24px) saturate(145%);
+    -webkit-backdrop-filter: blur(24px) saturate(145%);
+    border: 1px solid rgba(64, 78, 59, 0.22);
+    border-radius: 24px;
+    padding: 8px 10px 10px;
+    box-shadow: 0 28px 70px rgba(44, 54, 41, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.82);
+}
+
+.auth-modal-tabs {
+    background: rgba(186, 200, 177, 0.35);
+    border: 1px solid rgba(64, 78, 59, 0.14);
+    border-radius: 999px;
+    padding: 4px;
+    gap: 4px;
+}
+
+.auth-modal-tabs .nav-link {
+    border-radius: 999px;
+    color: var(--forest-dark);
+    font-weight: 600;
+    font-size: 0.9rem;
+    padding: 8px 14px;
+}
+
+.auth-modal-tabs .nav-link.active {
+    background: var(--accent-gradient);
+    color: #ffffff;
+    box-shadow: 0 6px 16px rgba(64, 78, 59, 0.25);
+}
+
 @keyframes growBar {
     from { width: 0; }
 }

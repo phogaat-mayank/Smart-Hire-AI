@@ -47,15 +47,16 @@
                 <span>Smart-Hire AI</span>
             </a>
             <div class="nav-actions">
-                <a class="btn btn-light nav-button" href="/history">
+                <a class="btn btn-light nav-button" href="/history" data-requires-auth="true">
                     <i class="bi bi-clock-history"></i> History
                 </a>
-                <a class="btn btn-light nav-button" href="/interview-history">
+                <a class="btn btn-light nav-button" href="/interview-history" data-requires-auth="true">
                     <i class="bi bi-bookmark-star"></i> Saved Answers
                 </a>
                 <a class="btn btn-primary nav-button" href="#interview-assistant">
                     <i class="bi bi-chat-square-text"></i> Interview Questions
                 </a>
+                <span id="navAuthControls" class="d-inline-flex align-items-center gap-2">
                 {% if current_user.is_authenticated %}
                 <div class="user-profile-badge d-none d-lg-flex align-items-center gap-2 px-3 py-2 rounded-3 bg-white shadow-sm border">
                     <span class="user-avatar-circle">{{ current_user.name[:1]|upper }}</span>
@@ -68,10 +69,11 @@
                     </button>
                 </form>
                 {% else %}
-                <a class="btn btn-outline-primary nav-button" href="/login">
+                <button id="openAuthModalBtn" class="btn btn-outline-primary nav-button" type="button">
                     <i class="bi bi-box-arrow-in-right"></i> Sign In
-                </a>
+                </button>
                 {% endif %}
+                </span>
             </div>
         </nav>
 
@@ -489,6 +491,9 @@
     </div>
 
     {% include "_footer.html" %}
+    {% if not current_user.is_authenticated %}
+    {% include "_auth_modal.html" %}
+    {% endif %}
 
     <!-- Bootstrap JS -->
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.7/dist/js/bootstrap.bundle.min.js"></script>
@@ -529,6 +534,9 @@
         });
     </script>
 
+    <script>
+        window.isAuthenticated = {{ 'true' if current_user.is_authenticated else 'false' }};
+    </script>
     <script src="{{ url_for('static', filename='script.js') }}"></script>
 
 </body>

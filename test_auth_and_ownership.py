@@ -447,8 +447,8 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
             ["aws", "c", "c++", "git", "java", "node.js", "scikit-learn"],
         )
 
-    def test_guest_one_time_screening_and_download(self):
-        """Guests get 1 screening (max 2 PDFs) and 1 PDF download per report, then must sign in."""
+    def test_guest_access_interview_limit_and_modal_claim(self):
+        """Guests can screen unlimited resumes, use interview once (<=10 Qs), and claim data via AJAX register."""
         from io import BytesIO
         from unittest.mock import patch
         from reportlab.pdfgen import canvas
@@ -461,63 +461,96 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
             buf.seek(0)
             return buf
 
-        # 1. Uploading 3 PDFs as a guest is rejected without consuming free trial
-        resp_three = self.client.post("/", data={
-            "job_description": "Python Flask developer",
-            "resume": [
-                (make_pdf("Python Flask resume 1"), "r1.pdf"),
-                (make_pdf("Python Flask resume 2"), "r2.pdf"),
-                (make_pdf("Python Flask resume 3"), "r3.pdf"),
-            ],
-        }, content_type="multipart/form-data")
-        self.assertEqual(resp_three.status_code, 200)
-        self.assertIn(b"up to 2 PDFs", resp_three.data)
+        # 0. Login page shows Continue as Guest button
+        login_page = self.client.get("/login")
+        self.assertEqual(login_page.status_code, 200)
+        self.assertIn(b"Continue as Guest", login_page.data)
 
-        # 2. Uploading 2 PDFs works and returns live results
-        with patch("main.compute_similarity_scores", return_value=[82.5, 41.2]), \
-             patch("main.generate_resume_summary", return_value="Role: Python Dev\nExperience: 3 yrs\nTop Skills: Python, Flask\nRecommendation: Strong fit"):
+        # 1. Guest can upload 3 PDFs at once (no 2-PDF limit)
+        with patch("main.compute_similarity_scores", return_value=[82.5, 65.0, 41.2]), \
+             patch("main.generate_resume_summary", return_value="Role: Python Dev\nExperience: 3 yrs\nTop Skills: Python\nRecommendation: Fit"):
             resp_ok = self.client.post("/", data={
                 "job_description": "Python Flask developer",
                 "resume": [
-                    (make_pdf("Python Flask developer with SQL"), "guest1.pdf"),
-                    (make_pdf("Graphic designer with Photoshop"), "guest2.pdf"),
+                    (make_pdf("Python Flask resume 1"), "guest1.pdf"),
+                    (make_pdf("Python Flask resume 2"), "guest2.pdf"),
+                    (make_pdf("Graphic designer resume"), "guest3.pdf"),
                 ],
             }, content_type="multipart/form-data")
 
         self.assertEqual(resp_ok.status_code, 200)
         self.assertIn(b"guest1.pdf", resp_ok.data)
-        self.assertIn(b"guest2.pdf", resp_ok.data)
+        self.assertIn(b"guest3.pdf", resp_ok.data)
+        self.assertIn(b'id="authModal"', resp_ok.data)
 
         with self.client.session_transaction() as sess:
-            self.assertTrue(sess.get("guest_used"))
             guest_ids = sess.get("guest_report_ids", [])
-            self.assertEqual(len(guest_ids), 2)
+            self.assertEqual(len(guest_ids), 3)
 
-        # 3. Guest can download each of their own reports ONCE
+        # 2. Guest can revisit / and download their own PDFs, but not other users' reports
+        self.assertEqual(self.client.get("/").status_code, 200)
         dl1 = self.client.get(f"/report/{guest_ids[0]}")
         self.assertEqual(dl1.status_code, 200)
         self.assertEqual(dl1.mimetype, "application/pdf")
-
-        # 2nd download of same report redirects to /login
-        dl1_again = self.client.get(f"/report/{guest_ids[0]}")
-        self.assertEqual(dl1_again.status_code, 302)
-        self.assertIn("/login", dl1_again.headers["Location"])
-
-        # Guest cannot download another user's or legacy report
         self.assertEqual(self.client.get(f"/report/{self.alice_resume_id}").status_code, 302)
         self.assertEqual(self.client.get(f"/report/{self.legacy_resume_id}").status_code, 302)
 
-        # 4. Revisiting GET / or submitting another POST / redirects to /login
-        revisit = self.client.get("/")
-        self.assertEqual(revisit.status_code, 302)
-        self.assertIn("/login", revisit.headers["Location"])
+        # 3. Guest interview: >10 questions rejected without consuming free trial
+        eleven_qs = [f"What about skill {i}?" for i in range(1, 12)]
+        resp_11 = self.client.post("/api/interview-answer", json={
+            "candidate_id": guest_ids[0],
+            "questions": eleven_qs,
+        })
+        self.assertEqual(resp_11.status_code, 400)
+        self.assertIn("10", resp_11.get_json()["error"])
 
-        second_post = self.client.post("/", data={
-            "job_description": "Python developer",
-            "resume": [(make_pdf("Another resume"), "guest3.pdf")],
-        }, content_type="multipart/form-data")
-        self.assertEqual(second_post.status_code, 302)
-        self.assertIn("/login", second_post.headers["Location"])
+        # Guest cannot query another user's candidate
+        resp_other = self.client.post("/api/interview-answer", json={
+            "candidate_id": self.alice_resume_id,
+            "questions": ["What is Python experience?"],
+        })
+        self.assertEqual(resp_other.status_code, 404)
+
+        # 10 questions succeed ONCE (not saved to InterviewSession)
+        ten_qs = [f"What about skill {i}?" for i in range(1, 11)]
+        fake_answers = [{"question": q, "answer": "Shown in resume.", "evidence": "Resume", "status": "matched"} for q in ten_qs]
+        with patch("main.generate_interview_answers", return_value=fake_answers):
+            resp_10 = self.client.post("/api/interview-answer", json={
+                "candidate_id": guest_ids[0],
+                "questions": ten_qs,
+            })
+        self.assertEqual(resp_10.status_code, 200)
+        data_10 = resp_10.get_json()
+        self.assertTrue(data_10["guest"])
+        self.assertIsNone(data_10["history_id"])
+        self.assertEqual(len(data_10["answers"]), 10)
+
+        # 2nd guest interview attempt returns 401 auth_required to trigger modal
+        resp_second = self.client.post("/api/interview-answer", json={
+            "candidate_id": guest_ids[0],
+            "questions": ["Does candidate know SQL?"],
+        })
+        self.assertEqual(resp_second.status_code, 401)
+        self.assertTrue(resp_second.get_json().get("auth_required"))
+
+        # 4. AJAX registration claims the guest's screened resumes seamlessly
+        reg_resp = self.client.post("/register", data={
+            "name": "Guest Upgraded",
+            "email": "guest.upgraded@example.com",
+            "password": "password123",
+            "confirm_password": "password123",
+        }, headers={"X-Requested-With": "fetch"})
+        self.assertEqual(reg_resp.status_code, 200)
+        reg_json = reg_resp.get_json()
+        self.assertTrue(reg_json["ok"])
+        self.assertIn("csrf_token", reg_json)
+        self.assertEqual(reg_json["user"]["name"], "Guest Upgraded")
+
+        # Now /history shows all 3 claimed resumes!
+        hist = self.client.get("/history")
+        self.assertEqual(hist.status_code, 200)
+        self.assertIn(b"guest1", hist.data)
+        self.assertIn(b"guest3", hist.data)
 
 
 if __name__ == "__main__":
