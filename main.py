@@ -640,7 +640,25 @@ Resume:
 _interview_cache = {}
 
 
+def _parse_json_array(raw_text):
+    """Parse a JSON array/object from Gemini output even if wrapped in code fences or extra text."""
+    raw = (raw_text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*", "", raw)
+        raw = re.sub(r"\s*```$", "", raw)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        start = raw.find("[")
+        end = raw.rfind("]")
+        if start != -1 and end > start:
+            return json.loads(raw[start:end + 1])
+        raise
+
+
 def _generate_interview_answers_batch(resume_text, questions, job_description=""):
+    safe_resume = (resume_text or "")[:1500]
+    safe_jd = (job_description or "")[:800]
     numbered_questions = "\n".join(
         f"{number}. {question}"
         for number, question in enumerate(questions, start=1)
@@ -649,10 +667,10 @@ def _generate_interview_answers_batch(resume_text, questions, job_description=""
 Keep answers concise (1-2 short sentences per question).
 
 Job Description:
-{job_description[:800]}
+{safe_jd}
 
 Candidate Resume:
-{resume_text[:1500]}
+{safe_resume}
 
 Recruiter Questions:
 {numbered_questions}
@@ -661,7 +679,8 @@ Return ONLY a JSON array of objects with keys: "question", "answer", "evidence",
 
     max_tokens = min(4096, max(1024, len(questions) * 260))
 
-    for model_name in ["gemini-3.5-flash-lite", "gemini-3.5-flash"]:
+    # Fallback across multiple fast flash-lite/flash models so transient 429/503 spikes don't fail requests
+    for model_name in ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite", "gemini-3.5-flash"]:
         try:
             response = client.models.generate_content(
                 model=model_name,
@@ -673,11 +692,7 @@ Return ONLY a JSON array of objects with keys: "question", "answer", "evidence",
                 }
             )
             if response and response.text:
-                raw = response.text.strip()
-                if raw.startswith("```"):
-                    raw = re.sub(r"^```(?:json)?\s*", "", raw)
-                    raw = re.sub(r"\s*```$", "", raw)
-                data = json.loads(raw)
+                data = _parse_json_array(response.text)
                 if isinstance(data, dict):
                     data = [data]
 
@@ -724,9 +739,12 @@ def generate_interview_answers(resume_text, questions, job_description=""):
             "status": "missing"
         } for question in questions]
 
+    safe_resume = resume_text or ""
+    safe_jd = job_description or ""
+
     # In-memory cache check for instant response (<20ms)
     cache_key = hashlib.md5(
-        f"{resume_text[:300]}_{job_description[:150]}_{'|'.join(questions)}".encode()
+        f"{safe_resume[:300]}_{safe_jd[:150]}_{'|'.join(questions)}".encode()
     ).hexdigest()
     if cache_key in _interview_cache:
         return _interview_cache[cache_key]
@@ -736,7 +754,7 @@ def generate_interview_answers(resume_text, questions, job_description=""):
     all_answers = []
     for start in range(0, len(questions), batch_size):
         batch = questions[start:start + batch_size]
-        all_answers.extend(_generate_interview_answers_batch(resume_text, batch, job_description))
+        all_answers.extend(_generate_interview_answers_batch(safe_resume, batch, safe_jd))
 
     if all_answers and not all(a["evidence"] == "Please try again." for a in all_answers):
         if len(_interview_cache) > 200:
@@ -1180,8 +1198,8 @@ def interview_answer():
         job_context
     )
 
-    if not answers:
-        return jsonify({"error": "AI answer is temporarily unavailable. Please try again."}), 502
+    if not answers or all(a.get("evidence") == "Please try again." for a in answers):
+        return jsonify({"error": "AI is temporarily busy. Please try again in a few seconds."}), 502
 
     if is_guest:
         flask_session["guest_interview_used"] = True
