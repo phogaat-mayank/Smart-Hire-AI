@@ -94,7 +94,7 @@ document.addEventListener("DOMContentLoaded", () => {
             answerBox.append(heading, text);
         };
 
-        const showAnswers = (candidate, answers, historyId) => {
+        const showAnswers = (candidate, answers, historyId, guestRemaining = null) => {
             answerBox.hidden = false;
             answerBox.classList.remove("is-error");
             answerBox.replaceChildren();
@@ -137,7 +137,13 @@ document.addEventListener("DOMContentLoaded", () => {
                 const note = document.createElement("div");
                 note.className = "d-flex flex-wrap align-items-center justify-content-between gap-2 mt-3 pt-2 border-top small text-muted";
                 const noteText = document.createElement("span");
-                noteText.textContent = "Guest preview used (up to 10 questions). Sign in or create an account to save answers and ask more.";
+                if (typeof guestRemaining === "number") {
+                    noteText.textContent = guestRemaining > 0
+                        ? `${guestRemaining} of 10 free guest ${guestRemaining === 1 ? "question" : "questions"} remaining. Sign in to save answers & get unlimited questions.`
+                        : "All 10 free guest questions used. Sign in or create an account to save answers & ask more.";
+                } else {
+                    noteText.textContent = "Sign in or create an account to save answers and ask unlimited questions.";
+                }
                 const signInBtn = document.createElement("button");
                 signInBtn.type = "button";
                 signInBtn.className = "btn btn-outline-primary btn-sm";
@@ -160,9 +166,18 @@ document.addEventListener("DOMContentLoaded", () => {
                 return;
             }
 
-            if (!window.isAuthenticated && questions.length > 10) {
-                showMessage("Guest limit reached", "Guest mode allows up to 10 interview questions at once. Sign in or create an account for unlimited questions.", true);
-                return;
+            if (!window.isAuthenticated && typeof window.guestQuestionsRemaining === "number") {
+                if (window.guestQuestionsRemaining <= 0) {
+                    const msg = "You've used all 10 free guest interview questions. Please sign in or create an account to continue.";
+                    showMessage("Guest limit reached", msg, true);
+                    window.openAuthModal?.(msg);
+                    return;
+                }
+                if (questions.length > window.guestQuestionsRemaining) {
+                    const rem = window.guestQuestionsRemaining;
+                    showMessage("Guest limit reached", `You have ${rem} free guest interview ${rem === 1 ? "question" : "questions"} left (out of 10). Submit fewer questions or sign in for unlimited questions.`, true);
+                    return;
+                }
             }
 
             askButton.disabled = true;
@@ -180,13 +195,16 @@ document.addEventListener("DOMContentLoaded", () => {
                     body: JSON.stringify({ candidate_id: selectedCandidateId, questions })
                 });
                 const data = await response.json();
+                if (typeof data.guest_remaining === "number") {
+                    window.guestQuestionsRemaining = data.guest_remaining;
+                }
                 if (response.status === 401 && data.auth_required) {
                     showMessage("Sign in required", data.error, true);
                     window.openAuthModal?.(data.error);
                     return;
                 }
                 if (!response.ok) throw new Error(data.error || "Unable to generate answers.");
-                showAnswers(data.candidate, data.answers, data.history_id);
+                showAnswers(data.candidate, data.answers, data.history_id, data.guest_remaining);
             } catch (error) {
                 showMessage("Unable to answer right now", error.message, true);
             } finally {

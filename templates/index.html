@@ -536,6 +536,7 @@
 
     <script>
         window.isAuthenticated = {{ 'true' if current_user.is_authenticated else 'false' }};
+        window.guestQuestionsRemaining = {{ guest_remaining if guest_remaining is not none else 'null' }};
     </script>
     <script src="{{ url_for('static', filename='script.js') }}"></script>
 

@@ -810,6 +810,10 @@ def claim_guest_session_data(user_id):
     flask_session.pop("guest_report_ids", None)
     flask_session.pop("guest_jd_id", None)
     flask_session.pop("guest_interview_used", None)
+    flask_session.pop("guest_questions_used", None)
+
+
+GUEST_INTERVIEW_LIMIT = 10
 
 
 @app.route("/register", methods=["GET", "POST"])
@@ -1125,21 +1129,27 @@ def index():
             defer(ResumeResult.resume_text),
             defer(ResumeResult.ai_interview)
         ).filter(ResumeResult.id.in_(guest_ids), ResumeResult.owner_id.is_(None)).order_by(ResumeResult.created_at.desc()).limit(25).all() if guest_ids else []
+        guest_remaining = max(0, GUEST_INTERVIEW_LIMIT - int(flask_session.get("guest_questions_used", 0)))
     else:
         candidates = ResumeResult.query.options(
             defer(ResumeResult.resume_text),
             defer(ResumeResult.ai_interview)
         ).filter_by(owner_id=current_user.id).order_by(ResumeResult.created_at.desc()).limit(25).all()
-    return render_template("index.html", results=results, candidates=candidates)
+        guest_remaining = None
+    return render_template("index.html", results=results, candidates=candidates, guest_remaining=guest_remaining)
 
 
 @app.route("/api/interview-answer", methods=["POST"])
 def interview_answer():
     is_guest = not current_user.is_authenticated
-    if is_guest and flask_session.get("guest_interview_used"):
+    used_count = int(flask_session.get("guest_questions_used", 0)) if is_guest else 0
+    remaining_before = max(0, GUEST_INTERVIEW_LIMIT - used_count) if is_guest else None
+
+    if is_guest and remaining_before <= 0:
         return jsonify({
-            "error": "You've used your free guest interview session. Please sign in or create an account to continue.",
+            "error": f"You've used all {GUEST_INTERVIEW_LIMIT} free guest interview questions. Please sign in or create an account to continue.",
             "auth_required": True,
+            "guest_remaining": 0,
         }), 401
 
     payload = request.get_json(silent=True) or {}
@@ -1153,9 +1163,11 @@ def interview_answer():
     if not candidate_id or not questions:
         return jsonify({"error": "Please select a candidate and enter at least one question."}), 400
 
-    if is_guest and len(questions) > 10:
+    if is_guest and len(questions) > remaining_before:
+        word = "question" if remaining_before == 1 else "questions"
         return jsonify({
-            "error": "Guest mode allows up to 10 interview questions at once. Sign in or create an account for unlimited questions."
+            "error": f"You have {remaining_before} free guest interview {word} left (out of {GUEST_INTERVIEW_LIMIT}). Submit fewer questions or sign in for unlimited questions.",
+            "guest_remaining": remaining_before,
         }), 400
 
     invalid_questions = [question for question in questions if not is_valid_interview_question(question)]
@@ -1202,12 +1214,15 @@ def interview_answer():
         return jsonify({"error": "AI is temporarily busy. Please try again in a few seconds."}), 502
 
     if is_guest:
-        flask_session["guest_interview_used"] = True
+        new_used = used_count + len(questions)
+        flask_session["guest_questions_used"] = new_used
+        remaining_after = max(0, GUEST_INTERVIEW_LIMIT - new_used)
         return jsonify({
             "candidate": candidate.candidate_name,
             "answers": answers,
             "history_id": None,
             "guest": True,
+            "guest_remaining": remaining_after,
         })
 
     interview_session = InterviewSession(

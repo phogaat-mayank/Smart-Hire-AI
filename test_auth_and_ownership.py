@@ -511,27 +511,47 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
         })
         self.assertEqual(resp_other.status_code, 404)
 
-        # 10 questions succeed ONCE (not saved to InterviewSession)
-        ten_qs = [f"What about skill {i}?" for i in range(1, 11)]
-        fake_answers = [{"question": q, "answer": "Shown in resume.", "evidence": "Resume", "status": "matched"} for q in ten_qs]
-        with patch("main.generate_interview_answers", return_value=fake_answers):
-            resp_10 = self.client.post("/api/interview-answer", json={
+        # 3 questions succeed first -> 7 remaining
+        three_qs = [f"What about skill {i}?" for i in range(1, 4)]
+        fake_3 = [{"question": q, "answer": "Shown in resume.", "evidence": "Resume", "status": "matched"} for q in three_qs]
+        with patch("main.generate_interview_answers", return_value=fake_3):
+            resp_3 = self.client.post("/api/interview-answer", json={
                 "candidate_id": guest_ids[0],
-                "questions": ten_qs,
+                "questions": three_qs,
             })
-        self.assertEqual(resp_10.status_code, 200)
-        data_10 = resp_10.get_json()
-        self.assertTrue(data_10["guest"])
-        self.assertIsNone(data_10["history_id"])
-        self.assertEqual(len(data_10["answers"]), 10)
+        self.assertEqual(resp_3.status_code, 200)
+        data_3 = resp_3.get_json()
+        self.assertTrue(data_3["guest"])
+        self.assertIsNone(data_3["history_id"])
+        self.assertEqual(data_3["guest_remaining"], 7)
 
-        # 2nd guest interview attempt returns 401 auth_required to trigger modal
-        resp_second = self.client.post("/api/interview-answer", json={
+        # Asking 8 when only 7 remain -> 400 (does NOT burn remaining 7)
+        eight_qs = [f"What about extra {i}?" for i in range(1, 9)]
+        resp_8 = self.client.post("/api/interview-answer", json={
+            "candidate_id": guest_ids[0],
+            "questions": eight_qs,
+        })
+        self.assertEqual(resp_8.status_code, 400)
+        self.assertEqual(resp_8.get_json()["guest_remaining"], 7)
+
+        # Asking remaining 7 succeeds -> 0 remaining
+        seven_qs = [f"What about final {i}?" for i in range(1, 8)]
+        fake_7 = [{"question": q, "answer": "Shown in resume.", "evidence": "Resume", "status": "matched"} for q in seven_qs]
+        with patch("main.generate_interview_answers", return_value=fake_7):
+            resp_7 = self.client.post("/api/interview-answer", json={
+                "candidate_id": guest_ids[0],
+                "questions": seven_qs,
+            })
+        self.assertEqual(resp_7.status_code, 200)
+        self.assertEqual(resp_7.get_json()["guest_remaining"], 0)
+
+        # Asking 1 more when 0 remain -> 401 auth_required to trigger modal
+        resp_over = self.client.post("/api/interview-answer", json={
             "candidate_id": guest_ids[0],
             "questions": ["Does candidate know SQL?"],
         })
-        self.assertEqual(resp_second.status_code, 401)
-        self.assertTrue(resp_second.get_json().get("auth_required"))
+        self.assertEqual(resp_over.status_code, 401)
+        self.assertTrue(resp_over.get_json().get("auth_required"))
 
         # 4. AJAX registration claims the guest's screened resumes seamlessly
         reg_resp = self.client.post("/register", data={
