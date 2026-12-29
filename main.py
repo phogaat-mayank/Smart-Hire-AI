@@ -1,7 +1,9 @@
+import gzip
 import hashlib
 import json
 import os
 import re
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from io import BytesIO
@@ -43,7 +45,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from sqlalchemy import Index, event, func, inspect, text
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import defer, joinedload
+from sqlalchemy.orm import defer, joinedload, load_only
 from werkzeug.security import check_password_hash, generate_password_hash
 
 
@@ -135,9 +137,43 @@ class User(UserMixin, db.Model):
     interview_sessions = db.relationship("InterviewSession", backref="owner", lazy=True, cascade="all, delete-orphan")
 
 
+# Short in-memory user cache (60s TTL) to skip redundant cross-region DB lookups on every page click
+_user_cache = {}
+_USER_CACHE_TTL = 60
+
+
+class _CachedUser(UserMixin):
+    __slots__ = ("id", "name", "email")
+
+    def __init__(self, user_id, name, email):
+        self.id = user_id
+        self.name = name
+        self.email = email
+
+
+def invalidate_user_cache(user_id):
+    _user_cache.pop(int(user_id), None)
+
+
 @login_manager.user_loader
 def load_user(user_id):
-    return db.session.get(User, int(user_id))
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    now = time.monotonic()
+    cached = _user_cache.get(uid)
+    if cached and (now - cached[1]) < _USER_CACHE_TTL:
+        return cached[0]
+    row = db.session.query(User.id, User.name, User.email).filter_by(id=uid).first()
+    if not row:
+        _user_cache.pop(uid, None)
+        return None
+    user_obj = _CachedUser(row.id, row.name, row.email)
+    if len(_user_cache) > 500:
+        _user_cache.clear()
+    _user_cache[uid] = (user_obj, now)
+    return user_obj
 
 
 # Database Tables
@@ -220,6 +256,21 @@ def shutdown_session(exception=None):
 def add_cache_headers(response):
     if request.path.startswith('/static/'):
         response.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+    # Lightweight gzip compression for HTML/JSON/CSS/JS responses to speed up page loads
+    if (
+        response.status_code == 200
+        and not response.direct_passthrough
+        and "Content-Encoding" not in response.headers
+        and "gzip" in request.headers.get("Accept-Encoding", "")
+        and response.mimetype in ("text/html", "application/json", "text/css", "application/javascript")
+    ):
+        data = response.get_data()
+        if len(data) > 512:
+            compressed = gzip.compress(data, compresslevel=6)
+            response.set_data(compressed)
+            response.headers["Content-Encoding"] = "gzip"
+            response.headers["Content-Length"] = str(len(compressed))
+            response.headers["Vary"] = "Accept-Encoding"
     return response
 
 
@@ -900,6 +951,7 @@ def login():
 
         user = User.query.filter(func.lower(User.email) == email).first()
         if user and check_password_hash(user.password_hash, password):
+            invalidate_user_cache(user.id)
             login_user(user, remember=remember)
             claim_guest_session_data(user.id)
             if ajax:
@@ -921,6 +973,7 @@ def login():
 @app.route("/logout", methods=["POST"])
 @login_required
 def logout():
+    invalidate_user_cache(current_user.id)
     logout_user()
     flash("You have been signed out successfully.", "info")
     return redirect(url_for("login"))
@@ -982,6 +1035,7 @@ def reset_password(token):
         db.session.add(user)
         db.session.commit()
 
+        invalidate_user_cache(user.id)
         login_user(user)
         flash("Your password has been successfully reset! You are now signed in.", "success")
         return redirect(url_for("index"))
@@ -1126,14 +1180,12 @@ def index():
     if is_guest:
         guest_ids = flask_session.get("guest_report_ids", [])
         candidates = ResumeResult.query.options(
-            defer(ResumeResult.resume_text),
-            defer(ResumeResult.ai_interview)
+            load_only(ResumeResult.id, ResumeResult.candidate_name, ResumeResult.ats_score, ResumeResult.created_at)
         ).filter(ResumeResult.id.in_(guest_ids), ResumeResult.owner_id.is_(None)).order_by(ResumeResult.created_at.desc()).limit(25).all() if guest_ids else []
         guest_remaining = max(0, GUEST_INTERVIEW_LIMIT - int(flask_session.get("guest_questions_used", 0)))
     else:
         candidates = ResumeResult.query.options(
-            defer(ResumeResult.resume_text),
-            defer(ResumeResult.ai_interview)
+            load_only(ResumeResult.id, ResumeResult.candidate_name, ResumeResult.ats_score, ResumeResult.created_at)
         ).filter_by(owner_id=current_user.id).order_by(ResumeResult.created_at.desc()).limit(25).all()
         guest_remaining = None
     return render_template("index.html", results=results, candidates=candidates, guest_remaining=guest_remaining)
@@ -1245,8 +1297,15 @@ def interview_answer():
 @login_required
 def history():
     history_records = ResumeResult.query.options(
-        defer(ResumeResult.resume_text),
-        defer(ResumeResult.ai_interview)
+        load_only(
+            ResumeResult.id,
+            ResumeResult.candidate_name,
+            ResumeResult.filename,
+            ResumeResult.match_score,
+            ResumeResult.ats_score,
+            ResumeResult.recommendation,
+            ResumeResult.created_at,
+        )
     ).filter_by(
         owner_id=current_user.id
     ).order_by(
@@ -1314,6 +1373,12 @@ def history():
 @login_required
 def interview_history():
     sessions = InterviewSession.query.options(
+        load_only(
+            InterviewSession.id,
+            InterviewSession.candidate_id,
+            InterviewSession.questions,
+            InterviewSession.created_at,
+        ),
         joinedload(InterviewSession.candidate).load_only(ResumeResult.id, ResumeResult.candidate_name)
     ).filter_by(
         owner_id=current_user.id

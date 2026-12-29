@@ -51,15 +51,24 @@ body {
     display: flex;
     flex-direction: column;
     background-color: var(--cloud);
+    overflow-x: hidden;
+    color: var(--text-primary);
+}
+
+/* GPU-composited fixed gradient canvas (smoother than background-attachment: fixed) */
+body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -2;
+    pointer-events: none;
     background-image:
         radial-gradient(ellipse 65% 55% at 8% 10%, rgba(123, 150, 105, 0.34) 0%, transparent 60%),
         radial-gradient(ellipse 55% 50% at 92% 14%, rgba(108, 132, 128, 0.30) 0%, transparent 62%),
         radial-gradient(ellipse 65% 55% at 50% 96%, rgba(186, 200, 177, 0.55) 0%, transparent 62%),
         radial-gradient(ellipse 40% 35% at 84% 78%, rgba(64, 78, 59, 0.18) 0%, transparent 60%),
         linear-gradient(160deg, #ECEEEB 0%, #E6E6E6 48%, #D6DED2 100%);
-    background-attachment: fixed;
-    overflow-x: hidden;
-    color: var(--text-primary);
+    will-change: transform;
 }
 
 body.bg-light {

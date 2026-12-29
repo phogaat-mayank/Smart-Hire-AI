@@ -137,6 +137,8 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
 
     def tearDown(self):
         with self.app.app_context():
+            from main import _user_cache
+            _user_cache.clear()
             db.session.remove()
             db.drop_all()
 

@@ -351,6 +351,24 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
+    // Prefetch internal nav pages on hover/touch for near-instant switching
+    const prefetched = new Set();
+    document.querySelectorAll('a[href^="/"]').forEach(link => {
+        const href = link.getAttribute("href");
+        if (!href || href.startsWith("/#") || href.startsWith("/report/") || href.startsWith("/logout")) return;
+        const doPrefetch = () => {
+            if (!window.isAuthenticated && link.dataset.requiresAuth === "true") return;
+            if (prefetched.has(href) || href === window.location.pathname) return;
+            prefetched.add(href);
+            const pf = document.createElement("link");
+            pf.rel = "prefetch";
+            pf.href = href;
+            document.head.appendChild(pf);
+        };
+        link.addEventListener("mouseenter", doPrefetch, { once: true });
+        link.addEventListener("touchstart", doPrefetch, { once: true, passive: true });
+    });
+
     // Password visibility toggles
     document.querySelectorAll(".toggle-password-btn").forEach(button => {
         button.addEventListener("click", function () {
