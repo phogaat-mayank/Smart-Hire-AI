@@ -17,6 +17,7 @@ from flask import (
     request,
     send_file,
     send_from_directory,
+    session as flask_session,
     url_for,
 )
 from flask_wtf.csrf import CSRFError, CSRFProtect
@@ -915,26 +916,36 @@ def reset_password(token):
 # ================= MAIN APPLICATION ROUTES =================
 
 @app.route("/", methods=["GET", "POST"])
-@login_required
 def index():
     results = []
+    is_guest = not current_user.is_authenticated
+
+    # After a guest uses their 1 free screening, revisiting or screening again redirects to sign in
+    if is_guest and flask_session.get("guest_used"):
+        flash("You've used your free guest screening. Please sign in or create a free account to continue.", "info")
+        return redirect(url_for("login"))
 
     if request.method == "POST":
         try:
-            resume_files = request.files.getlist("resume")
+            resume_files = [f for f in request.files.getlist("resume") if f and f.filename]
             job_description = request.form.get("job_description", "").strip()
+
+            if is_guest and len(resume_files) > 2:
+                flash("Guest trial allows up to 2 PDFs. Please upload 1 or 2 resumes, or sign in for unlimited uploads.", "warning")
+                return render_template("index.html", results=[], candidates=[])
 
             if not job_description:
                 flash("Please enter a job description to screen resumes against.", "danger")
-                candidates = ResumeResult.query.options(
+                candidates = [] if is_guest else ResumeResult.query.options(
                     defer(ResumeResult.resume_text),
                     defer(ResumeResult.ai_interview)
                 ).filter_by(owner_id=current_user.id).order_by(ResumeResult.created_at.desc()).all()
                 return render_template("index.html", results=results, candidates=candidates)
 
+            owner_id = None if is_guest else current_user.id
             jd = JobDescription(
                 job_description=job_description,
-                owner_id=current_user.id
+                owner_id=owner_id
             )
             db.session.add(jd)
             db.session.commit()
@@ -1001,7 +1012,7 @@ def index():
                         resume_summary=summaries[i],
                         resume_text=resume_texts[i],
                         recommendation="Selected" if score >= 75 else "Rejected",
-                        owner_id=current_user.id
+                        owner_id=owner_id
                     )
 
                     db.session.add(resume_result)
@@ -1009,6 +1020,11 @@ def index():
 
                 # Single bulk database commit for maximum speed
                 db.session.commit()
+
+                if is_guest:
+                    flask_session["guest_used"] = True
+                    flask_session["guest_report_ids"] = [rr.id for rr in resume_objects]
+                    flask_session["guest_downloads_used"] = []
 
                 for i, rr in enumerate(resume_objects):
                     results.append((
@@ -1030,7 +1046,7 @@ def index():
             print("Error in resume analysis POST handler:", e)
             flash(f"Error processing resumes: {e}", "danger")
 
-    candidates = ResumeResult.query.options(
+    candidates = [] if is_guest else ResumeResult.query.options(
         defer(ResumeResult.resume_text),
         defer(ResumeResult.ai_interview)
     ).filter_by(owner_id=current_user.id).order_by(ResumeResult.created_at.desc()).limit(25).all()
@@ -1266,9 +1282,23 @@ def view(id):
 
 
 @app.route("/report/<int:id>")
-@login_required
 def download_report(id):
-    candidate = ResumeResult.query.filter_by(id=id, owner_id=current_user.id).first_or_404()
+    if current_user.is_authenticated:
+        candidate = ResumeResult.query.filter_by(id=id, owner_id=current_user.id).first_or_404()
+    else:
+        allowed_ids = flask_session.get("guest_report_ids", [])
+        used_ids = flask_session.get("guest_downloads_used", [])
+        if id not in allowed_ids or id in used_ids:
+            flash("Please sign in or create a free account to download reports.", "info")
+            return redirect(url_for("login", next=request.path))
+        candidate = ResumeResult.query.filter_by(id=id, owner_id=None).first()
+        if not candidate:
+            flash("Please sign in or create a free account to download reports.", "info")
+            return redirect(url_for("login", next=request.path))
+        updated_used = list(used_ids)
+        updated_used.append(id)
+        flask_session["guest_downloads_used"] = updated_used
+
     pdf = build_candidate_report(candidate)
     safe_name = "".join(char if char.isalnum() else "_" for char in candidate.candidate_name)
     return send_file(

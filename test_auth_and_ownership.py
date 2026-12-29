@@ -153,9 +153,11 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
     # 1. AUTHENTICATION PROTECTION (Unauthenticated Access)
     # -------------------------------------------------------------
     def test_unauthenticated_redirects(self):
-        """Unauthenticated requests must be redirected to /login."""
+        """Protected routes must redirect unauthenticated requests to /login; initial / is public."""
+        # First visit to main dashboard is allowed for guests
+        self.assertEqual(self.client.get("/").status_code, 200)
+
         protected_urls = [
-            "/",
             "/history",
             f"/view/{self.alice_resume_id}",
             f"/report/{self.alice_resume_id}",
@@ -444,6 +446,78 @@ class AuthAndOwnershipTestCase(unittest.TestCase):
             sorted(extract_jd_skills("Strong C, C++, Java, Node.js, Scikit-learn, Git, and AWS experience.")),
             ["aws", "c", "c++", "git", "java", "node.js", "scikit-learn"],
         )
+
+    def test_guest_one_time_screening_and_download(self):
+        """Guests get 1 screening (max 2 PDFs) and 1 PDF download per report, then must sign in."""
+        from io import BytesIO
+        from unittest.mock import patch
+        from reportlab.pdfgen import canvas
+
+        def make_pdf(text):
+            buf = BytesIO()
+            c = canvas.Canvas(buf)
+            c.drawString(72, 720, text)
+            c.save()
+            buf.seek(0)
+            return buf
+
+        # 1. Uploading 3 PDFs as a guest is rejected without consuming free trial
+        resp_three = self.client.post("/", data={
+            "job_description": "Python Flask developer",
+            "resume": [
+                (make_pdf("Python Flask resume 1"), "r1.pdf"),
+                (make_pdf("Python Flask resume 2"), "r2.pdf"),
+                (make_pdf("Python Flask resume 3"), "r3.pdf"),
+            ],
+        }, content_type="multipart/form-data")
+        self.assertEqual(resp_three.status_code, 200)
+        self.assertIn(b"up to 2 PDFs", resp_three.data)
+
+        # 2. Uploading 2 PDFs works and returns live results
+        with patch("main.compute_similarity_scores", return_value=[82.5, 41.2]), \
+             patch("main.generate_resume_summary", return_value="Role: Python Dev\nExperience: 3 yrs\nTop Skills: Python, Flask\nRecommendation: Strong fit"):
+            resp_ok = self.client.post("/", data={
+                "job_description": "Python Flask developer",
+                "resume": [
+                    (make_pdf("Python Flask developer with SQL"), "guest1.pdf"),
+                    (make_pdf("Graphic designer with Photoshop"), "guest2.pdf"),
+                ],
+            }, content_type="multipart/form-data")
+
+        self.assertEqual(resp_ok.status_code, 200)
+        self.assertIn(b"guest1.pdf", resp_ok.data)
+        self.assertIn(b"guest2.pdf", resp_ok.data)
+
+        with self.client.session_transaction() as sess:
+            self.assertTrue(sess.get("guest_used"))
+            guest_ids = sess.get("guest_report_ids", [])
+            self.assertEqual(len(guest_ids), 2)
+
+        # 3. Guest can download each of their own reports ONCE
+        dl1 = self.client.get(f"/report/{guest_ids[0]}")
+        self.assertEqual(dl1.status_code, 200)
+        self.assertEqual(dl1.mimetype, "application/pdf")
+
+        # 2nd download of same report redirects to /login
+        dl1_again = self.client.get(f"/report/{guest_ids[0]}")
+        self.assertEqual(dl1_again.status_code, 302)
+        self.assertIn("/login", dl1_again.headers["Location"])
+
+        # Guest cannot download another user's or legacy report
+        self.assertEqual(self.client.get(f"/report/{self.alice_resume_id}").status_code, 302)
+        self.assertEqual(self.client.get(f"/report/{self.legacy_resume_id}").status_code, 302)
+
+        # 4. Revisiting GET / or submitting another POST / redirects to /login
+        revisit = self.client.get("/")
+        self.assertEqual(revisit.status_code, 302)
+        self.assertIn("/login", revisit.headers["Location"])
+
+        second_post = self.client.post("/", data={
+            "job_description": "Python developer",
+            "resume": [(make_pdf("Another resume"), "guest3.pdf")],
+        }, content_type="multipart/form-data")
+        self.assertEqual(second_post.status_code, 302)
+        self.assertIn("/login", second_post.headers["Location"])
 
 
 if __name__ == "__main__":

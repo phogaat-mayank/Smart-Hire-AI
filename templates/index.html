@@ -67,6 +67,10 @@
                         <i class="bi bi-box-arrow-right"></i> <span class="d-none d-sm-inline">Logout</span>
                     </button>
                 </form>
+                {% else %}
+                <a class="btn btn-outline-primary nav-button" href="/login">
+                    <i class="bi bi-box-arrow-in-right"></i> Sign In
+                </a>
                 {% endif %}
             </div>
         </nav>
